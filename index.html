@@ -247,22 +247,30 @@ function requestScreenshot() {
   if (ws && ws.readyState === WebSocket.OPEN) { screenRequestTs = performance.now(); ws.send(JSON.stringify({ type: "screenshot" })); }
 }
 let screenIntervalMs = 100;
+let screenLastFrameTs = 0;
+function screenStreamIntervalSec() {
+  const v = $("screenFps") ? parseInt($("screenFps").value, 10) : 100;
+  screenIntervalMs = isNaN(v) ? 100 : v;
+  return Math.max(0.05, screenIntervalMs / 1000);
+}
+function startScreenStream() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_start", interval: screenStreamIntervalSec() }));
+}
+function stopScreenStream() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_stop" }));
+}
 function scheduleScreenshot() {
+  // 互換用: 手動更新や旧サーバー用に1回だけ要求する。自動はストリームが担う。
   clearTimeout(screenTimer);
-  if (document.hidden) { screenTimer = setTimeout(scheduleScreenshot, 1000); return; }
-  if ($("screenAuto") && $("screenAuto").checked && ws && ws.readyState === WebSocket.OPEN) {
-    const v = $("screenFps") ? parseInt($("screenFps").value, 10) : 100;
-    screenIntervalMs = isNaN(v) ? 100 : v;
-    // 遅延が大きいときは次の要求を遅らせて詰まりを防ぐ (i-FILTERへの負荷も抑える)
-    const extra = screenLagMs > 1200 ? 500 : screenLagMs > 600 ? 200 : 0;
-    screenTimer = setTimeout(requestScreenshot, screenIntervalMs + extra);
-  }
+  if ($("screenAuto") && $("screenAuto").checked && ws && ws.readyState === WebSocket.OPEN) startScreenStream();
 }
 setInterval(() => { screenFpsShown = screenFrames; screenFrames = 0; const el = $("screenFpsVal"); if (el) el.textContent = screenFpsShown + " fps"; }, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleScreenshot(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopScreenStream(); else scheduleScreenshot(); });
 function onScreenshotBlob(blob) {
+  const now = performance.now();
   screenFrames++;
-  screenLagMs = performance.now() - screenRequestTs;
+  if (screenLastFrameTs) screenLagMs = now - screenLastFrameTs;
+  screenLastFrameTs = now;
   const lagEl = $("screenLagVal"); if (lagEl) lagEl.textContent = Math.round(screenLagMs) + " ms";
   const url = URL.createObjectURL(blob);
   const img = $("screenImg");
@@ -270,7 +278,6 @@ function onScreenshotBlob(blob) {
   if (screenLastObjUrl) URL.revokeObjectURL(screenLastObjUrl);
   screenLastObjUrl = url;
   $("screenHint").textContent = "画面を表示中（自動更新）";
-  scheduleScreenshot();
 }
 function setupScreen() {
   const img = $("screenImg");
@@ -309,6 +316,8 @@ function setupScreen() {
   };
 }
 setupScreen();
+$("screenFps").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
+$("screenAuto").onchange = () => { if ($("screenAuto").checked) startScreenStream(); else stopScreenStream(); };
 function connectWs(base) {
   wsOpened = false;
   ws = new WebSocket(wsUrl(base, "/ws"));

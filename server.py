@@ -550,6 +550,28 @@ async def ws_endpoint(ws: WebSocket):
             pass
 
     hb = asyncio.create_task(heartbeat())
+    stream_task = None
+    stream_interval = 0.1
+
+    async def screenshot_stream():
+        # サーバープッシュ: キャッシュの最新フレームを送り続ける。
+        # 要求→応答の往復 (RTT 250ms) を待たないので、fps は RTT に縛られない。
+        last_ts = 0.0
+        try:
+            while True:
+                ensure_screen_worker()
+                with _screen_lock:
+                    data, ts = _screen_cache["data"], _screen_cache["ts"]
+                if data and ts > last_ts:
+                    last_ts = ts
+                    try:
+                        await ws.send_bytes(data)
+                    except Exception:
+                        break
+                await asyncio.sleep(stream_interval)
+        except asyncio.CancelledError:
+            pass
+
     try:
         while True:
             raw = await ws.receive_text()
@@ -565,6 +587,19 @@ async def ws_endpoint(ws: WebSocket):
                 await ws.send_text(json.dumps({"type": "pong"}))
                 continue
             # --- 埋め込み仮想ブラウザ ---
+            if msg.get("type") == "screenshot_stream_start":
+                try:
+                    stream_interval = max(0.05, min(1.0, float(msg.get("interval", 0.1))))
+                except Exception:
+                    stream_interval = 0.1
+                if stream_task is None or stream_task.done():
+                    stream_task = asyncio.create_task(screenshot_stream())
+                continue
+            if msg.get("type") == "screenshot_stream_stop":
+                if stream_task is not None:
+                    stream_task.cancel()
+                    stream_task = None
+                continue
             if msg.get("type") == "screenshot":
                 ensure_screen_worker()
                 with _screen_lock:
@@ -632,6 +667,8 @@ async def ws_endpoint(ws: WebSocket):
     finally:
         stop.set()
         hb.cancel()
+        if stream_task is not None:
+            stream_task.cancel()
 
 
 # ---------------------------------------------------------------------------
