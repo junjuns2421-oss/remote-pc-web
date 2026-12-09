@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 仮想ブラウザ (noVNC) 用セットアップ — Ubuntu メインPCで実行
 #   bash setup-vnc.sh
-# 構成: XFCE + TigerVNC (:1 / 5901) + noVNC/websockify (6080) + Google Chrome
+# 構成: XFCE + TigerVNC (:2 / 5902) + noVNC/websockify (6080) + Google Chrome
 # 公開は Tailscale Funnel の 8443番で行う (メインの 8000番とは別ポート)。
 #   sudo tailscale funnel --bg --https=8443 6080
 # 接続先: https://<tailnetホスト>:8443/vnc.html
@@ -44,15 +44,16 @@ fi
 echo "== 4. 起動スクリプトを作る =="
 cat > ~/start-vnc.sh <<'EOS'
 #!/usr/bin/env bash
-# VNC :1 + websockify 6080 を起動する。既に動いていればそのまま。
+# VNC :2 + websockify 6080 を起動する。既に動いていればそのまま。
 # vncserver が「already running」で失敗しても、websockify まで進むこと (set -e を使わない)。
-if ! pgrep -f "Xvnc :1" >/dev/null && ! pgrep -f "Xtigervnc :1" >/dev/null; then
-  vncserver :1 -geometry 1280x720 -depth 24 -localhost || echo "VNC :1 は既に動いています (ロックが残っている場合は vncserver -kill :1 で消してください)"
+if ! pgrep -f "Xvnc :2" >/dev/null && ! pgrep -f "Xtigervnc :2" >/dev/null; then
+  rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
+  vncserver :2 -geometry 1280x720 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
 else
-  echo "VNC :1 は既に動いています"
+  echo "VNC :2 は既に動いています"
 fi
 if ! pgrep -f "websockify.*6080" >/dev/null; then
-  nohup websockify --web=/usr/share/novnc 127.0.0.1:6080 localhost:5901 > ~/websockify.log 2>&1 &
+  nohup websockify --web=/usr/share/novnc 127.0.0.1:6080 localhost:5902 > ~/websockify.log 2>&1 &
   echo "websockify を起動しました (6080)"
 else
   echo "websockify は既に動いています"
@@ -63,7 +64,7 @@ chmod +x ~/start-vnc.sh
 
 cat > ~/stop-vnc.sh <<'EOS'
 #!/usr/bin/env bash
-vncserver -kill :1 || true
+vncserver -kill :2 || true
 pkill -f "websockify.*6080" || true
 pkill -f "google-chrome-stable" || true
 echo "VNC を止めました"

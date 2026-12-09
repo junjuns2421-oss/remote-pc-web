@@ -49,8 +49,9 @@ TUNNEL_NAME = os.getenv("TUNNEL_NAME", "").strip()
 # TUNNEL_MODE: ""=自動 (TOKEN/NAMEがあれば named、なければ quick)
 # "funnel"=Tailscale Funnel (別途 `tailscale funnel --bg 8000` で公開し、cloudflaredは立てない。完全無料・固定URL用)
 TUNNEL_MODE = os.getenv("TUNNEL_MODE", "").strip().lower()
-# 埋め込み仮想ブラウザの画面 (TigerVNC :1、1280x720)
-SCREEN_DISPLAY = os.getenv("SCREEN_DISPLAY", ":1")
+# 埋め込み仮想ブラウザの画面 (TigerVNC :2、1280x720)
+# :1 はメインPCの実際のデスクトップが使っていることがあるため、VNCは :2 を使う。
+SCREEN_DISPLAY = os.getenv("SCREEN_DISPLAY", ":2")
 SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", "1280"))
 SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", "720"))
 
@@ -253,7 +254,7 @@ def do_shutdown() -> str:
     return _run_detached(["sudo", "-n", "shutdown", "-h", "now"])
 
 
-# --- 仮想ブラウザ (noVNC / TigerVNC :1) ---
+# --- 仮想ブラウザ (noVNC / TigerVNC :2) ---
 # setup-vnc.sh で XFCE + TigerVNC + noVNC + Chrome を入れたあと使う。
 # VNC自体は ~/start-vnc.sh が起動する。ここからは Pages のボタンで起動/停止できる。
 def _vnc_running() -> tuple[bool, bool]:
@@ -262,12 +263,12 @@ def _vnc_running() -> tuple[bool, bool]:
             return subprocess.run(["pgrep", "-f", pat], capture_output=True, timeout=5).returncode == 0
         except Exception:
             return False
-    return _pgrep(r"Xtigervnc :1"), _pgrep(r"websockify.*6080")
+    return (_pgrep(r"Xtigervnc :2") or _pgrep(r"Xvnc :2")), _pgrep(r"websockify.*6080")
 
 
 def do_vnc_status() -> str:
     vnc, wsock = _vnc_running()
-    return f"VNC :1 (5901): {'起動中' if vnc else '停止中'}\nwebsockify (6080): {'起動中' if wsock else '停止中'}"
+    return f"VNC :2 (5902): {'起動中' if vnc else '停止中'}\nwebsockify (6080): {'起動中' if wsock else '停止中'}"
 
 
 def do_vnc_start() -> str:
@@ -289,20 +290,20 @@ def do_vnc_stop() -> str:
     if os.path.exists(script):
         out = subprocess.run(["bash", script], capture_output=True, text=True, timeout=30)
         return (out.stdout + out.stderr).strip() or "VNC を止めました"
-    subprocess.run(["vncserver", "-kill", ":1"], capture_output=True, timeout=10)
+    subprocess.run(["vncserver", "-kill", ":2"], capture_output=True, timeout=10)
     subprocess.run(["pkill", "-f", "websockify.*6080"], capture_output=True, timeout=10)
     return "VNC を止めました"
 
 
 def do_chrome_start() -> str:
-    """仮想デスクトップ :1 で Chrome を開く。音は既定シンクに出るので /audio で聴ける。"""
+    """仮想デスクトップ :2 で Chrome を開く。音は既定シンクに出るので /audio で聴ける。"""
     if platform.system() == "Windows":
         return "仮想ブラウザは Ubuntu 用です。Windows では使えません。"
     vnc, _ = _vnc_running()
     if not vnc:
-        return "VNC :1 が動いていません。先に vnc_start を実行してください。"
+        return "VNC :2 が動いていません。先に vnc_start を実行してください。"
     home = os.path.expanduser("~")
-    env = dict(os.environ, DISPLAY=":1",
+    env = dict(os.environ, DISPLAY=":2",
                XAUTHORITY=os.path.join(home, ".Xauthority"))
     try:
         subprocess.Popen(
@@ -313,7 +314,7 @@ def do_chrome_start() -> str:
         )
     except FileNotFoundError:
         return "google-chrome-stable が見つかりません。bash setup-vnc.sh を実行してください。"
-    return "仮想デスクトップ :1 で Chrome を開きました。noVNC の画面で確認してください。"
+    return "仮想デスクトップ :2 で Chrome を開きました。"
 
 
 # --- 埋め込み仮想ブラウザ (スクリーンショット + xdotool) ---
@@ -355,8 +356,8 @@ def capture_screen() -> tuple[str | None, str]:
         if out.returncode == 0 and out.stdout:
             return base64.b64encode(out.stdout).decode(), ""
     except Exception as e:
-        return None, f"画面が取れませんでした (import: {err_import} / ffmpeg: {e})。VNC :1 が動いているか確認してください (vnc_start)。"
-    return None, f"画面が取れませんでした (import: {err_import})。VNC :1 が動いているか確認してください (vnc_start)。"
+        return None, f"画面が取れませんでした (import: {err_import} / ffmpeg: {e})。VNC :2 が動いているか確認してください (vnc_start)。"
+    return None, f"画面が取れませんでした (import: {err_import})。VNC :2 が動いているか確認してください (vnc_start)。"
     return None, "画面が取れませんでした"
 
 
@@ -384,7 +385,7 @@ def do_browser_open_url(url: str) -> str:
         url = "https://" + url
     vnc, _ = _vnc_running()
     if not vnc:
-        return "VNC :1 が動いていません。先に vnc_start を実行してください。"
+        return "VNC :2 が動いていません。先に vnc_start を実行してください。"
     home = os.path.expanduser("~")
     try:
         subprocess.Popen(
