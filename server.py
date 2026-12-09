@@ -482,6 +482,53 @@ def do_screen_off() -> str:
     return "ソフトから画面を消せませんでした。モニター本体の電源ボタンを使ってください。"
 
 
+def do_display_fix() -> str:
+    """画面が真っ黒のときの復旧: 省電力設定を元に戻し、GDMを再起動して画面をつける。
+    裏でサーバーが動いているときに、Chrome OS から1ボタンで実行するためのもの。"""
+    if platform.system() == "Windows":
+        return "画面復旧は Ubuntu 用です"
+    import shutil
+    msgs: list[str] = []
+    # 1. logind の設定を外す (フタ・電源ボタンでサスペンドしない設定を解除)
+    r = subprocess.run(["sudo", "-n", "rm", "-f", "/etc/systemd/logind.conf.d/remote-pc.conf"],
+                       capture_output=True, timeout=10)
+    msgs.append("logind設定を削除" if r.returncode == 0 else "logind削除にはsudoパスワードが必要です。埋め込み端末で手動実行してください。")
+    # 2. sleep/suspend のマスクを解除
+    r = subprocess.run(["sudo", "-n", "systemctl", "unmask", "sleep.target", "suspend.target",
+                    "hibernate.target", "hybrid-sleep.target"],
+                   capture_output=True, timeout=10)
+    msgs.append("sleepマスクを解除" if r.returncode == 0 else "unmaskにはsudoパスワードが必要です。埋め込み端末で手動実行してください。")
+    # 3. GNOME の電源設定をリセット
+    for args in [
+        ["gsettings", "reset", "org.gnome.settings-daemon.plugins.power", "sleep-inactive-ac-type"],
+        ["gsettings", "reset", "org.gnome.settings-daemon.plugins.power", "sleep-inactive-battery-type"],
+        ["gsettings", "reset", "org.gnome.desktop.session", "idle-delay"],
+        ["gsettings", "reset", "org.gnome.desktop.screensaver", "lock-enabled"],
+        ["gsettings", "reset", "org.gnome.desktop.screensaver", "idle-activation-enabled"],
+    ]:
+        try:
+            subprocess.run(args, capture_output=True, timeout=5)
+        except Exception:
+            pass
+    msgs.append("GNOME電源設定をリセット")
+    # 4. 画面をつける
+    try:
+        subprocess.run(["xset", "dpms", "force", "on"], capture_output=True, timeout=5,
+                       env=dict(os.environ, DISPLAY=":1"))
+    except Exception:
+        pass
+    # 5. GDM と logind を再起動 (画面が戻るはず。10秒ほど待つこと)
+    r1 = subprocess.run(["sudo", "-n", "systemctl", "restart", "systemd-logind"],
+                   capture_output=True, timeout=15)
+    r2 = subprocess.run(["sudo", "-n", "systemctl", "restart", "gdm"],
+                   capture_output=True, timeout=15)
+    if r1.returncode == 0 and r2.returncode == 0:
+        msgs.append("GDMを再起動しました。10秒ほど待って画面を確認してください。")
+    else:
+        msgs.append("GDM再起動にはsudoパスワードが必要です。埋め込み端末で sudo systemctl restart gdm を実行してください。")
+    return "\n".join(msgs)
+
+
 def do_screen_on() -> str:
     """本物の画面 (:1) をつける。"""
     if platform.system() == "Windows":
@@ -512,6 +559,7 @@ COMMANDS: dict[str, callable] = {
     "chrome_start": do_chrome_start,
     "screen_off": do_screen_off,
     "screen_on": do_screen_on,
+    "display_fix": do_display_fix,
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }
