@@ -23,6 +23,7 @@ import httpx
 import psutil
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 load_dotenv()
@@ -126,6 +127,13 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="remote-pc-web", lifespan=lifespan)
+# GitHub Pages (別オリジン) からの fetch (POST /api/cmd, GET /api/audio) に必須。
+# WebSocket には不要だが、HTTP フォールバックでは CORS が無いと
+# ブラウザが "Failed to fetch" でブロックする。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+)
 
 
 @app.get("/")
