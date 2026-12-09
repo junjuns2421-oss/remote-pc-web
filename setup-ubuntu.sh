@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 echo "== 1. 依存パッケージ =="
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip ffmpeg pulseaudio-utils curl
+sudo apt install -y git python3 python3-venv python3-pip ffmpeg pulseaudio-utils curl
 
 if ! command -v cloudflared >/dev/null 2>&1; then
   echo "== cloudflared を導入 =="

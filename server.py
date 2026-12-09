@@ -22,8 +22,8 @@ from datetime import timedelta
 import httpx
 import psutil
 from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 
 load_dotenv()
 
@@ -206,7 +206,7 @@ def do_shutdown() -> str:
     return _run_detached(["sudo", "-n", "shutdown", "-h", "now"])
 
 
-# --- ここにコマンドを追加するだけで /ws から呼べるようになる ---
+# --- ここにコマンドを追加するだけで /ws と /api/cmd から呼べるようになる ---
 # 値: 引数なしで str を返す関数。シェル1行なら lambda: subprocess.check_output(...)
 # 例) "lmstudio_start": lambda: subprocess.check_output(
 #         ["lm-studio", "server", "start"], text=True, timeout=30)
@@ -217,6 +217,66 @@ COMMANDS: dict[str, callable] = {
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }
+
+
+def run_command(cmd: str) -> dict:
+    """/ws と /api/cmd 共通のコマンド実行。"""
+    fn = COMMANDS.get(cmd)
+    if fn is None:
+        return {"type": "result", "cmd": cmd, "ok": False,
+                "message": f"不明なコマンド: {cmd} (利用可: {', '.join(COMMANDS)})"}
+    try:
+        return {"type": "result", "cmd": cmd, "ok": True, "message": str(fn())}
+    except Exception as e:
+        return {"type": "result", "cmd": cmd, "ok": False, "message": f"実行エラー: {e}"}
+
+
+# ---------------------------------------------------------------------------
+# HTTP フォールバック (i-FILTER等で WebSocket がブロックされる環境用)
+#   POST /api/cmd   : {"cmd": "status"} -> {"cmd":..., "ok":..., "message":...}
+#   GET  /api/audio : 24kHz/mono/s16le PCM をチャンク転送でストリーミング
+# ---------------------------------------------------------------------------
+@app.post("/api/cmd")
+async def api_cmd(req: Request):
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse({"ok": False, "message": "JSONではありません"}, status_code=400)
+    return JSONResponse(run_command(str(body.get("cmd", ""))))
+
+
+@app.get("/api/audio")
+async def api_audio():
+    try:
+        cmd = build_ffmpeg_cmd()
+    except Exception as e:
+        return JSONResponse({"ok": False, "message": str(e)}, status_code=500)
+    print(f"[/api/audio] ffmpeg 起動: {' '.join(cmd)}", flush=True)
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def gen():
+        try:
+            assert proc.stdout is not None
+            while True:
+                data = await proc.stdout.read(CHUNK_BYTES)
+                if not data:
+                    break
+                yield data
+        finally:
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    proc.kill()
+            print("[/api/audio] 終了", flush=True)
+
+    return StreamingResponse(
+        gen(), media_type="application/octet-stream",
+        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 # ---------------------------------------------------------------------------

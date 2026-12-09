@@ -88,6 +88,9 @@ let ws = null, audioWs = null;
 let audioCtx = null, gainNode = null;
 let nextPlayTime = 0, muted = false;
 let reconnectTimer = null;
+// mode: "ws" (通常) / "http" (WebSocketがブロックされる環境用フォールバック)
+let mode = "ws", baseUrl = "", httpFailed = false, audioAbort = null;
+let pcmLeftover = new Uint8Array(0);
 
 const logEl = $("log");
 function log(msg) {
@@ -130,6 +133,15 @@ function ensureAudio() {
   if (audioCtx.state === "suspended") audioCtx.resume();
   nextPlayTime = 0;
 }
+function feedPcm(arrayBuffer) {
+  // fetchのチャンクは任意サイズ・奇数バイトで切れることがあるため、1バイトだけ持ち越す
+  const incoming = new Uint8Array(arrayBuffer);
+  const combined = new Uint8Array(pcmLeftover.length + incoming.length);
+  combined.set(pcmLeftover, 0); combined.set(incoming, pcmLeftover.length);
+  const usable = combined.length - (combined.length % 2);
+  pcmLeftover = combined.slice(usable);
+  if (usable) playPcm(combined.buffer.slice(0, usable));
+}
 function playPcm(arrayBuffer) {
   if (!audioCtx) return;
   const int16 = new Int16Array(arrayBuffer);
@@ -169,9 +181,37 @@ async function fetchTunnelUrl() {
 }
 function wsUrl(base, path) { return base.replace(/^http/, "ws") + path; }
 
+let wsOpened = false, audioOpened = false;
+function switchToHttp(reason) {
+  if (mode === "http" || httpFailed) return;
+  mode = "http";
+  log("WebSocketが使えないため HTTPモードに切り替えます。(" + reason + ")");
+  $("stWs").textContent = "HTTPモード"; $("dotWs").className = "dot ok";
+  $("stAudio").textContent = "HTTPモード"; $("dotAudio").className = "dot ok";
+  $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = false;
+  startHttpAudio();
+}
+async function startHttpAudio() {
+  ensureAudio();
+  audioAbort = new AbortController();
+  try {
+    const r = await fetch(baseUrl + "/api/audio", { signal: audioAbort.signal });
+    if (!r.ok) { const t = await r.text().catch(() => ""); log("音声(HTTP)エラー: " + (t || r.status)); return; }
+    const reader = r.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) feedPcm(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") log("音声(HTTP)が切れました: " + e.message);
+  }
+}
 function connectWs(base) {
+  wsOpened = false;
   ws = new WebSocket(wsUrl(base, "/ws"));
   ws.onopen = () => {
+    wsOpened = true;
     $("stWs").textContent = "接続中"; $("dotWs").className = "dot ok";
     $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = false;
     log("操作用 WebSocket に接続しました。");
@@ -184,16 +224,19 @@ function connectWs(base) {
   };
   ws.onclose = () => {
     $("stWs").textContent = "切断"; $("dotWs").className = "dot bad";
-    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = true;
+    if (mode === "ws" && !wsOpened) switchToHttp("操作用 WebSocket が開けませんでした");
+    else if (mode === "ws") { $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = true; }
     log("操作用 WebSocket が切れました。");
   };
   ws.onerror = () => log("操作用 WebSocket エラー。");
 }
 function connectAudio(base) {
   ensureAudio();
+  audioOpened = false;
   audioWs = new WebSocket(wsUrl(base, "/audio"));
   audioWs.binaryType = "arraybuffer";
   audioWs.onopen = () => {
+    audioOpened = true;
     $("stAudio").textContent = "接続中"; $("dotAudio").className = "dot ok";
     log("音声用 WebSocket に接続しました。");
   };
@@ -204,10 +247,11 @@ function connectAudio(base) {
       if (msg.type === "error") log("音声エラー: " + msg.message);
       return;
     }
-    playPcm(e.data);
+    feedPcm(e.data);
   };
   audioWs.onclose = () => {
     $("stAudio").textContent = "切断"; $("dotAudio").className = "dot bad";
+    if (mode === "ws" && !audioOpened) switchToHttp("音声用 WebSocket が開けませんでした");
     log("音声用 WebSocket が切れました。");
   };
   audioWs.onerror = () => log("音声用 WebSocket エラー。");
@@ -216,11 +260,14 @@ function connectAudio(base) {
 $("connectBtn").onclick = async () => {
   $("saveBtn").click();
   $("connectBtn").disabled = true;
+  mode = "ws"; httpFailed = false; baseUrl = "";
   try {
     const url = await fetchTunnelUrl();
+    baseUrl = url;
     $("stUrl").textContent = url;
     log("トンネルURL: " + url);
     disconnect(false);
+    mode = "ws";
     connectWs(url);
     connectAudio(url);
     $("disconnectBtn").disabled = false;
@@ -230,15 +277,29 @@ $("connectBtn").onclick = async () => {
   }
 };
 function disconnect(logIt = true) {
+  if (audioAbort) { try { audioAbort.abort(); } catch {} audioAbort = null; }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   if (audioWs) { try { audioWs.close(); } catch {} audioWs = null; }
+  mode = "ws";
   if (logIt) log("切断しました。");
   $("connectBtn").disabled = false;
   $("disconnectBtn").disabled = true;
 }
 $("disconnectBtn").onclick = () => disconnect();
 
-function sendCmd(cmd) {
+async function sendCmd(cmd) {
+  if (mode === "http") {
+    log("送信(HTTP): " + cmd);
+    try {
+      const r = await fetch(baseUrl + "/api/cmd", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cmd })
+      });
+      const msg = await r.json();
+      log(`[${msg.cmd}] ${msg.ok ? "OK" : "NG"}\n${msg.message}`);
+    } catch (e) { log("送信失敗(HTTP): " + e.message); }
+    return;
+  }
   if (!ws || ws.readyState !== WebSocket.OPEN) { log("未接続です。"); return; }
   ws.send(JSON.stringify({ cmd }));
   log("送信: " + cmd);
