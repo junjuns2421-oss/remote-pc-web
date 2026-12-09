@@ -2,7 +2,9 @@
 メインPC側バックエンド: FastAPI + Uvicorn + WebSockets
 - /ws    : 遠隔操作・ステータス取得 (テキストJSON)
 - /audio : システム音声ストリーミング (24kHz / mono / s16le, 4800バイト ≒ 0.1秒単位)
-- 起動時に cloudflared Quick Tunnel を立て、発行URLを Secret Gist の tunnel.json に書き込む
+- Quick Tunnel モード: 起動時に cloudflared Quick Tunnel を立て、発行URLを Secret Gist の tunnel.json に書き込む
+- Named Tunnel モード: TUNNEL_HOSTNAME / TUNNEL_TOKEN を .env に設定すると固定ドメインで起動し、Gist にはその固定URLを書き込む
+  (i-FILTER で trycloudflare.com がブロックされる環境用。固定URLなら許可申請ができる)
 
 Ubuntu / Windows 11 両対応 (platform.system() で判別)
 使い方: python server.py  (PORT は .env で変更可)
@@ -36,6 +38,13 @@ GIST_ID = os.getenv("GIST_ID", "")
 AUDIO_DEVICE = os.getenv("AUDIO_DEVICE", "")
 PORT = int(os.getenv("PORT", "8000"))
 HOST = os.getenv("HOST", "127.0.0.1")
+# 固定ドメイン (Named Tunnel) 用。未設定なら Quick Tunnel モード。
+# TUNNEL_HOSTNAME: 例 remote.example.com (Cloudflare Zero Trust で設定した Public Hostname)
+# TUNNEL_TOKEN: Zero Trust ダッシュボードでトンネル作成時に表示されるトークン
+# TUNNEL_NAME: トークンを使わない場合のトンネル名 (cloudflared login 済みのときのみ)
+TUNNEL_HOSTNAME = os.getenv("TUNNEL_HOSTNAME", "").strip()
+TUNNEL_TOKEN = os.getenv("TUNNEL_TOKEN", "").strip()
+TUNNEL_NAME = os.getenv("TUNNEL_NAME", "").strip()
 
 # api.trycloudflare.com (APIエンドポイント) を誤って拾わないよう除外する。
 # 発行されるURLは https://<ランダム>.trycloudflare.com の形。
@@ -83,13 +92,25 @@ async def update_gist(url: str) -> bool:
 
 
 async def run_cloudflared_loop():
-    """cloudflared Quick Tunnel を起動し、stderr からURLを抽出して Gist に書く。
+    """cloudflared を起動する。
+    - Named Tunnel (TUNNEL_TOKEN または TUNNEL_NAME 設定時): 固定ドメインで起動。
+      Gist には起動時に一度だけ固定URL (https://TUNNEL_HOSTNAME) を書き込む。
+    - Quick Tunnel (未設定時): 従来通り --url で立て、stderr からURLを抽出して Gist に書く。
     すぐ終了した場合は 30 秒待ってから再起動する (失敗時の連打防止)。"""
+    # Named Tunnel: 固定URLを Gist に一度書き込む (URLが変わらないので毎回不要)
+    if TUNNEL_HOSTNAME:
+        await update_gist(f"https://{TUNNEL_HOSTNAME}")
     while True:
         started = time.monotonic()
+        if TUNNEL_TOKEN:
+            args = ["cloudflared", "tunnel", "--no-autoupdate", "run", "--token", TUNNEL_TOKEN]
+        elif TUNNEL_NAME:
+            args = ["cloudflared", "tunnel", "--no-autoupdate", "run", TUNNEL_NAME]
+        else:
+            args = ["cloudflared", "tunnel", "--url", f"http://{HOST}:{PORT}"]
         try:
             proc = await asyncio.create_subprocess_exec(
-                "cloudflared", "tunnel", "--url", f"http://{HOST}:{PORT}",
+                *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -98,8 +119,8 @@ async def run_cloudflared_loop():
             await asyncio.sleep(30)
             continue
 
-        print("[tunnel] cloudflared を起動しました", flush=True)
-        # stderr を行単位で読む (URLはここに出る)
+        print(f"[tunnel] cloudflared を起動しました ({'named' if (TUNNEL_TOKEN or TUNNEL_NAME) else 'quick'})", flush=True)
+        # stderr を行単位で読む (Quick Tunnel のURLはここに出る)
         assert proc.stderr is not None
         while True:
             line = await proc.stderr.readline()
@@ -108,9 +129,10 @@ async def run_cloudflared_loop():
             text = line.decode(errors="ignore").rstrip()
             if text:
                 print(f"[cloudflared] {text}", flush=True)
-            m = TUNNEL_RE.search(text)
-            if m:
-                await update_gist(m.group(0))
+            if not (TUNNEL_TOKEN or TUNNEL_NAME):
+                m = TUNNEL_RE.search(text)
+                if m:
+                    await update_gist(m.group(0))
 
         await proc.wait()
         lived = time.monotonic() - started

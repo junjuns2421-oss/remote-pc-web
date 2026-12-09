@@ -166,6 +166,84 @@ COMMANDS = {
 WebSocket が使える環境では、従来通り `/ws`・`/audio` を使います。
 HTTPモードでも遅延はやや増えますが、操作と音声は使えます。
 
+## 固定ドメイン (Named Tunnel) — i-FILTER許可申請用
+
+2026-12-09 判明: Chrome OS 側で i-FILTER が `*.trycloudflare.com` を
+URLブロックするため、Quick Tunnel では WebSocket も HTTP もサーバーに
+届かない (server.log に接続記録なし)。CORS 問題ではない。
+
+Quick Tunnel は再起動のたびに URL が変わるため許可申請ができない。
+Named Tunnel なら URL が固定 (`https://remote.<自分のドメイン>`) になるので、
+その1つだけ許可申請できる。
+
+### 手順
+
+1. **ドメインを用意する** (持っていない場合)
+   - Cloudflare Registrar で取得するのが手間が少ない (原価販売)。
+     例: `.xyz` は初年度 1〜2ドル程度、`.com` は年 10ドル前後。
+     `remote` というサブドメインを使うので、ドメイン自体はなんでもよい。
+   - すでに持っているドメインがあればそれを使う (サブドメインを追加するだけ)。
+
+2. **Cloudflare アカウントを作る** (無料)
+   - https://dash.cloudflare.com で `junjuns2421@gmail.com` 等で登録。
+   - ドメインを Add site し、表示される Cloudflare のネームサーバー2つを、
+     ドメイン取得先 (Cloudflare Registrar なら自動) で設定する。
+     反映まで数分〜最大24時間。
+
+3. **Zero Trust で Named Tunnel を作る**
+   - Cloudflare ダッシュボード → Zero Trust → Networks → Tunnels
+     → Create a tunnel → Cloudflared → 名前 `remote-pc`。
+   - 表示されるインストールコマンドの **トークン** を控える
+     (`cloudflared service install <TOKEN>` の `<TOKEN>` 部分)。
+     トークンは `.env` にだけ書く。チャットや GitHub には載せない。
+   - Public Hostname を追加:
+     - Subdomain: `remote`
+     - Domain: 自分のドメイン (例 `example.com`)
+     - Service: `http://127.0.0.1:8000`
+     - これで固定URLは `https://remote.example.com` になる。
+
+4. **メインPCの `.env` に書く**
+
+```bash
+TUNNEL_HOSTNAME=remote.example.com
+TUNNEL_TOKEN=<Zero Trust で表示されたトークン>
+```
+
+   `TUNNEL_HOSTNAME` が入っていると、server.py は起動時に Gist へ
+   その固定URLを一度書き込み、Quick Tunnel は立てない。
+   `TUNNEL_TOKEN` が空なら、代わりに `TUNNEL_NAME=remote-pc` +
+   `cloudflared login` 済みの方法も使える。
+
+5. **サーバーを更新して再起動**
+
+```bash
+cd ~/remote-pc-web
+git pull
+pkill -f "python server.py"
+nohup ./venv/bin/python server.py > server.log 2>&1 &
+grep -E "tunnel|gist" server.log | tail -20
+```
+
+   ログに `[gist] tunnel.json を更新: https://remote.example.com` と
+   `[tunnel] cloudflared を起動しました (named)` が出ればOK。
+
+6. **許可申請の前に、フィルタ外で動作確認する**
+   - 自宅回線 / スマホ回線で `https://remote.example.com/` を開き、
+     `{"ok":true,"os":"Linux","tunnel_url":"https://remote.example.com"}` が
+     返ればトンネル自体は成功。
+   - その後 GitHub Pages から接続し、status と音声を確認する。
+
+7. **i-FILTER に許可申請する**
+   - 申請するURLは固定の1つだけ: `https://remote.example.com`
+     (wss も同じホストなので、別途 `wss://remote.example.com` も併記する)。
+   - 申請文の例は `docs/ifilter-request.md` 参照 (別途作成)。
+     承認されるまで Chrome OS からはブロックされたままになる。
+     承認後も、Quick Tunnel には戻さないこと (また変わってブロックされる)。
+
+> 注意: 固定ドメインにしても、i-FILTER の承認が下りるまでは使えない。
+> 承認が難しい場合は Chrome リモートデスクトップ
+> (https://remotedesktop.google.com) が代替案になる。
+
 ## トラブルシューティング
 
 | 症状 | 確認すること |
