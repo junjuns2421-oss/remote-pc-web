@@ -338,7 +338,7 @@ def capture_screen() -> tuple[str | None, str]:
     try:
         out = subprocess.run(
             ["import", "-window", "root", "-display", SCREEN_DISPLAY,
-             "-quality", "60", "-resize", "1024x576", "jpg:-"],
+             "-quality", "65", "-resize", "1280x720", "jpg:-"],
             capture_output=True, timeout=8,
         )
         if out.returncode == 0 and out.stdout:

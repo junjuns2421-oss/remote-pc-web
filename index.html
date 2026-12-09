@@ -8,7 +8,8 @@
   :root { color-scheme: dark; --bg:#0f1115; --card:#1a1d24; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa3b2; --accent:#4da3ff; --danger:#ff5c5c; --ok:#3ecf6f; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px 16px 40px; }
+  #screenImg:fullscreen { width: 100vw; height: 100vh; object-fit: contain; background: #000; border: 0; border-radius: 0; margin: 0; }
   h1 { font-size: 20px; margin: 4px 0 2px; }
   p.sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
@@ -85,6 +86,7 @@
     <div class="row" style="margin-top:8px">
       <button id="screenStartBtn" type="button" disabled>ブラウザ起動</button>
       <button id="screenRefreshBtn" type="button" disabled>画面更新</button>
+      <button id="screenFullBtn" type="button">全画面</button>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
     </div>
     <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:crosshair;display:block">
@@ -269,6 +271,12 @@ function setupScreen() {
     setTimeout(requestScreenshot, 3500);
   };
   $("screenRefreshBtn").onclick = () => requestScreenshot();
+  $("screenFullBtn").onclick = () => {
+    const img = $("screenImg");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (img.requestFullscreen) img.requestFullscreen();
+    else if (img.webkitRequestFullscreen) img.webkitRequestFullscreen();
+  };
 }
 setupScreen();
 function connectWs(base) {
