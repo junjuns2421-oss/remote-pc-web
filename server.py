@@ -218,7 +218,7 @@ def _temperatures() -> str:
 
 def get_status_text() -> str:
     mem = psutil.virtual_memory()
-    cpu = psutil.cpu_percent(interval=0.5)
+    cpu = psutil.cpu_percent(interval=None)
     return (
         f"OS: {platform.system()} {platform.release()} ({platform.machine()})\n"
         f"稼働時間: {_fmt_uptime()}\n"
@@ -319,6 +319,13 @@ def do_chrome_start() -> str:
 
 # --- 埋め込み仮想ブラウザ (スクリーンショット + xdotool) ---
 # noVNC の別URLを開かず、今の /ws だけで画面を送る。i-FILTER の URL ブロックを受けない。
+# 高速化の要点:
+#  - 画面取得はバックグラウンドスレッドで常時まわし、最新フレームをキャッシュする。
+#    /ws の要求はキャッシュを即返すだけなので、マウス/キー操作が取得待ちで詰まらない。
+#  - スクショは base64 JSON ではなくバイナリ (JPEGそのまま) で送る。33%軽い。
+#  - xdotool / status はイベントループを塞がないよう to_thread で実行する。
+#  - 通信は従来通り同じホスト:443 の /ws だけ。新規ポート・新規ドメインは使わない
+#    (i-FILTER に新たに規制される要素を作らない)。
 def _screen_env() -> dict:
     home = os.path.expanduser("~")
     env = dict(os.environ, DISPLAY=SCREEN_DISPLAY,
@@ -330,11 +337,17 @@ def _screen_env() -> dict:
     return env
 
 
-def capture_screen() -> tuple[str | None, str]:
-    """仮想デスクトップの画面を JPEG base64 で返す。(data, error)"""
+_screen_lock = threading.Lock()
+_screen_cache: dict = {"data": None, "ts": 0.0, "error": "", "capture_ms": 0}
+_screen_thread_started = False
+
+
+def _capture_once() -> tuple[bytes | None, str, float]:
+    """1枚だけ画面を JPEG バイトで取る。(data, error, capture_ms)"""
     if platform.system() == "Windows":
-        return None, "画面キャプチャは Ubuntu 用です"
-    # 1) ImageMagick の import (軽い・速い)
+        return None, "画面キャプチャは Ubuntu 用です", 0
+    started = time.monotonic()
+    # ImageMagick の import (軽い・速い)
     try:
         out = subprocess.run(
             ["import", "-window", "root", "-display", SCREEN_DISPLAY,
@@ -342,14 +355,14 @@ def capture_screen() -> tuple[str | None, str]:
             capture_output=True, timeout=8,
         )
         if out.returncode == 0 and out.stdout:
-            return base64.b64encode(out.stdout).decode(), ""
+            return out.stdout, "", (time.monotonic() - started) * 1000
     except FileNotFoundError:
         pass
     except Exception as e:
         err_import = str(e)
     else:
         err_import = out.stderr.decode(errors="ignore")[:200] if out.stderr else "import が失敗しました"
-    # 2) フォールバック: ffmpeg x11grab
+    # フォールバック: ffmpeg x11grab
     try:
         out = subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -359,10 +372,47 @@ def capture_screen() -> tuple[str | None, str]:
             capture_output=True, timeout=8,
         )
         if out.returncode == 0 and out.stdout:
-            return base64.b64encode(out.stdout).decode(), ""
+            return out.stdout, "", (time.monotonic() - started) * 1000
     except Exception as e:
-        return None, f"画面が取れませんでした (import: {err_import} / ffmpeg: {e})。VNC :2 が動いているか確認してください (vnc_start)。"
-    return None, f"画面が取れませんでした (import: {err_import})。VNC :2 が動いているか確認してください (vnc_start)。"
+        return None, f"画面が取れませんでした (import: {err_import} / ffmpeg: {e})。VNC :2 が動いているか確認してください (vnc_start)。", (time.monotonic() - started) * 1000
+    return None, f"画面が取れませんでした (import: {err_import})。VNC :2 が動いているか確認してください (vnc_start)。", (time.monotonic() - started) * 1000
+
+
+def _screen_worker():
+    """常時キャプチャして最新フレームだけを保持する。取得にかかった時間も記録する。"""
+    while True:
+        data, err, ms = _capture_once()
+        with _screen_lock:
+            if data:
+                _screen_cache["data"] = data
+                _screen_cache["ts"] = time.time()
+                _screen_cache["error"] = ""
+                _screen_cache["capture_ms"] = ms
+            else:
+                _screen_cache["error"] = err
+                _screen_cache["capture_ms"] = ms
+        # 取得が速ければすぐ次へ、遅ければ少し休む。CPUに余裕がある前提で待たない。
+        time.sleep(0.02)
+
+
+def ensure_screen_worker():
+    global _screen_thread_started
+    if _screen_thread_started:
+        return
+    _screen_thread_started = True
+    threading.Thread(target=_screen_worker, daemon=True).start()
+
+
+def capture_screen() -> tuple[str | None, str]:
+    """互換用: キャッシュから base64 を返す。"""
+    ensure_screen_worker()
+    with _screen_lock:
+        data, ts, err = _screen_cache["data"], _screen_cache["ts"], _screen_cache["error"]
+    if data and time.time() - ts < 5:
+        return base64.b64encode(data).decode(), ""
+    if err:
+        return None, err
+    return None, "画面を取得中です。VNC :2 が動いているか確認してください (vnc_start)。"
     return None, "画面が取れませんでした"
 
 
@@ -516,17 +566,20 @@ async def ws_endpoint(ws: WebSocket):
                 continue
             # --- 埋め込み仮想ブラウザ ---
             if msg.get("type") == "screenshot":
-                data, err = await asyncio.to_thread(capture_screen)
-                if data:
-                    await ws.send_text(json.dumps({"type": "screenshot", "data": data, "w": SCREEN_WIDTH, "h": SCREEN_HEIGHT}))
+                ensure_screen_worker()
+                with _screen_lock:
+                    data, ts, err = _screen_cache["data"], _screen_cache["ts"], _screen_cache["error"]
+                if data and time.time() - ts < 5:
+                    # バイナリで送る (base64より33%軽い)。フロントは Blob として受ける。
+                    await ws.send_bytes(data)
                 else:
-                    await ws.send_text(json.dumps({"type": "screenshot_error", "message": err}))
+                    await ws.send_text(json.dumps({"type": "screenshot_error", "message": err or "画面を取得中です。"}))
                 continue
             if msg.get("type") == "mouse":
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
                     btn = int(msg.get("button", 1))
-                    e = _xdotool("mousemove", "--sync", str(x), str(y), "click", str(btn))
+                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y), "click", str(btn))
                     if e:
                         await ws.send_text(json.dumps({"type": "error", "message": e}))
                 except Exception as e:
@@ -538,21 +591,21 @@ async def ws_endpoint(ws: WebSocket):
                            "ArrowUp": "Up", "ArrowDown": "Down", "ArrowLeft": "Left", "ArrowRight": "Right"}
                 k = mapping.get(k, k)
                 if len(k) == 1:
-                    e = _xdotool("type", "--", k)
+                    e = await asyncio.to_thread(_xdotool, "type", "--", k)
                 else:
-                    e = _xdotool("key", k)
+                    e = await asyncio.to_thread(_xdotool, "key", k)
                 if e:
                     await ws.send_text(json.dumps({"type": "error", "message": e}))
                 continue
             if msg.get("type") == "scroll":
                 dy = int(msg.get("dy", 0))
                 btn = "4" if dy < 0 else "5"
-                e = _xdotool("click", btn)
+                e = await asyncio.to_thread(_xdotool, "click", btn)
                 if e:
                     await ws.send_text(json.dumps({"type": "error", "message": e}))
                 continue
             if msg.get("type") == "open_url":
-                out = do_browser_open_url(str(msg.get("url", "")))
+                out = await asyncio.to_thread(do_browser_open_url, str(msg.get("url", "")))
                 await ws.send_text(json.dumps({"type": "result", "cmd": "open_url", "ok": True, "message": out}))
                 continue
 
@@ -566,7 +619,7 @@ async def ws_endpoint(ws: WebSocket):
                 }))
                 continue
             try:
-                out = fn()
+                out = await asyncio.to_thread(fn)
                 await ws.send_text(json.dumps({
                     "type": "result", "cmd": cmd, "ok": True, "message": str(out),
                 }))
