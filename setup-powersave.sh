@@ -41,7 +41,26 @@ IdleAction=ignore
 EOF
 sudo systemctl restart systemd-logind || true
 
-echo "== 4. DPMS (画面の省電力) を有効化 =="
+echo "== 4. CPU・GPU を省電力モードに =="
+# power-profiles-daemon があれば power-saver にする (Ubuntu 24.04 標準)
+powerprofilesctl set power-saver 2>/dev/null || sudo apt install -y power-profiles-daemon 2>/dev/null && powerprofilesctl set power-saver 2>/dev/null || true
+# CPU ガバナーを powersave にする (AMD P-State / intel_pstate 両対応を試みる)
+for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+  echo powersave | sudo tee "$f" >/dev/null 2>&1 || true
+done
+# AMD GPU (Radeon 780M 等) を低電力に: DPM を battery / low にする
+for f in /sys/class/drm/card*/device/power_dpm_state; do
+  echo battery | sudo tee "$f" >/dev/null 2>&1 || true
+done
+for f in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+  echo low | sudo tee "$f" >/dev/null 2>&1 || true
+done
+# powertop の自動チューニング (あれば)
+sudo powertop --auto-tune 2>/dev/null || sudo apt install -y powertop 2>/dev/null && sudo powertop --auto-tune 2>/dev/null || true
+echo "  現在のプロファイル: $(powerprofilesctl get 2>/dev/null || echo 不明)"
+echo "  CPU ガバナー: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 不明)"
+
+echo "== 5. DPMS (画面の省電力) を有効化 =="
 # X セッションの場合のみ。Wayland ではモニターの電源ボタンを使うこと。
 if [ -n "$DISPLAY" ]; then
   xset dpms 300 300 300 2>/dev/null || true

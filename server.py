@@ -340,6 +340,7 @@ def _screen_env() -> dict:
 _screen_lock = threading.Lock()
 _screen_cache: dict = {"data": None, "ts": 0.0, "error": "", "capture_ms": 0}
 _screen_thread_started = False
+_screen_clients = 0
 
 
 def _capture_once() -> tuple[bytes | None, str, float]:
@@ -379,8 +380,12 @@ def _capture_once() -> tuple[bytes | None, str, float]:
 
 
 def _screen_worker():
-    """常時キャプチャして最新フレームだけを保持する。取得にかかった時間も記録する。"""
+    """クライアントが画面を見ている間だけキャプチャして最新フレームを保持する。
+    誰も見ていないときは取得を止めて省電力にする (従来は常時回っていた)。"""
     while True:
+        if _screen_clients <= 0:
+            time.sleep(1)
+            continue
         data, err, ms = _capture_once()
         with _screen_lock:
             if data:
@@ -577,6 +582,7 @@ async def api_audio():
 # ---------------------------------------------------------------------------
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    global _screen_clients
     await ws.accept()
     print("[/ws] 接続", flush=True)
     stop = asyncio.Event()
@@ -633,12 +639,14 @@ async def ws_endpoint(ws: WebSocket):
                 except Exception:
                     stream_interval = 0.1
                 if stream_task is None or stream_task.done():
+                    _screen_clients += 1
                     stream_task = asyncio.create_task(screenshot_stream())
                 continue
             if msg.get("type") == "screenshot_stream_stop":
                 if stream_task is not None:
                     stream_task.cancel()
                     stream_task = None
+                    _screen_clients = max(0, _screen_clients - 1)
                 continue
             if msg.get("type") == "screenshot":
                 ensure_screen_worker()
@@ -648,7 +656,12 @@ async def ws_endpoint(ws: WebSocket):
                     # バイナリで送る (base64より33%軽い)。フロントは Blob として受ける。
                     await ws.send_bytes(data)
                 else:
-                    await ws.send_text(json.dumps({"type": "screenshot_error", "message": err or "画面を取得中です。"}))
+                    # ストリームが止まっていてキャッシュが古いときは1枚だけ取る
+                    data2, err2, _ms = await asyncio.to_thread(_capture_once)
+                    if data2:
+                        await ws.send_bytes(data2)
+                    else:
+                        await ws.send_text(json.dumps({"type": "screenshot_error", "message": err2 or err or "画面を取得中です。"}))
                 continue
             if msg.get("type") == "mouse":
                 try:
@@ -709,6 +722,7 @@ async def ws_endpoint(ws: WebSocket):
         hb.cancel()
         if stream_task is not None:
             stream_task.cancel()
+            _screen_clients = max(0, _screen_clients - 1)
 
 
 # ---------------------------------------------------------------------------

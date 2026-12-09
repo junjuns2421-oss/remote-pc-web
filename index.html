@@ -90,6 +90,7 @@
       <button id="screenRefreshBtn" type="button" disabled>画面更新</button>
       <button id="screenFullBtn" type="button">全画面</button>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
+      <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenPowerSave" type="checkbox" style="width:auto"> 省電力 (1fps)</label>
       <select id="screenFps" style="flex:0 0 auto;width:auto;padding:8px 10px;font-size:14px">
         <option value="1000">1fps</option>
         <option value="330">3fps</option>
@@ -320,6 +321,12 @@ function setupScreen() {
 setupScreen();
 $("screenFps").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
 $("screenAuto").onchange = () => { if ($("screenAuto").checked) startScreenStream(); else stopScreenStream(); };
+$("screenPowerSave").onchange = () => {
+  const sel = $("screenFps");
+  if ($("screenPowerSave").checked) { sel.value = "1000"; }
+  else { sel.value = "100"; }
+  stopScreenStream(); setTimeout(startScreenStream, 100);
+};
 function connectWs(base) {
   wsOpened = false;
   ws = new WebSocket(wsUrl(base, "/ws"));
