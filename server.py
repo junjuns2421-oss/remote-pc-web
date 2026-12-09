@@ -309,7 +309,7 @@ def do_chrome_start() -> str:
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
-             f"--user-data-dir={home}/.chrome-profile"],
+             f"--user-data-dir={home}/.chrome-profile-vnc"],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -391,7 +391,7 @@ def do_browser_open_url(url: str) -> str:
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
-             f"--user-data-dir={home}/.chrome-profile", url],
+             f"--user-data-dir={home}/.chrome-profile-vnc", url],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
