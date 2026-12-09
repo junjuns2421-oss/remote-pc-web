@@ -304,13 +304,12 @@ def do_chrome_start() -> str:
     if not vnc:
         return "VNC :2 が動いていません。先に vnc_start を実行してください。"
     home = os.path.expanduser("~")
-    env = dict(os.environ, DISPLAY=":2",
-               XAUTHORITY=os.path.join(home, ".Xauthority"))
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
              f"--user-data-dir={home}/.chrome-profile-vnc"],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
     except FileNotFoundError:
@@ -322,8 +321,13 @@ def do_chrome_start() -> str:
 # noVNC の別URLを開かず、今の /ws だけで画面を送る。i-FILTER の URL ブロックを受けない。
 def _screen_env() -> dict:
     home = os.path.expanduser("~")
-    return dict(os.environ, DISPLAY=SCREEN_DISPLAY,
-                XAUTHORITY=os.path.join(home, ".Xauthority"))
+    env = dict(os.environ, DISPLAY=SCREEN_DISPLAY,
+               XAUTHORITY=os.path.join(home, ".Xauthority"),
+               XDG_SESSION_TYPE="x11", GDK_BACKEND="x11")
+    # Wayland が残っていると Chrome が --ozone-platform=x11 でも
+    # 本物のデスクトップ (Wayland :1) に出てしまうので消す。
+    env.pop("WAYLAND_DISPLAY", None)
+    return env
 
 
 def capture_screen() -> tuple[str | None, str]:
@@ -391,6 +395,7 @@ def do_browser_open_url(url: str) -> str:
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
              f"--user-data-dir={home}/.chrome-profile-vnc", url],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
