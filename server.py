@@ -787,12 +787,47 @@ async def ws_endpoint(ws: WebSocket):
                 except Exception as e:
                     await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
                 continue
+            if msg.get("type") == "mousemove":
+                try:
+                    x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y))
+                    if e:
+                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
+                continue
+            if msg.get("type") in ("mousedown", "mouseup"):
+                try:
+                    x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    btn = int(msg.get("button", 1))
+                    act = "mousedown" if msg.get("type") == "mousedown" else "mouseup"
+                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y), act, str(btn))
+                    if e:
+                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
+                continue
             if msg.get("type") == "key":
                 k = str(msg.get("key", ""))
-                mapping = {"Enter": "Return", "Backspace": "BackSpace", " ": "space",
-                           "ArrowUp": "Up", "ArrowDown": "Down", "ArrowLeft": "Left", "ArrowRight": "Right"}
+                mapping = {"Enter": "Return", "Backspace": "BackSpace", " ": "space", "Tab": "Tab",
+                           "Escape": "Escape", "Delete": "Delete", "Home": "Home", "End": "End",
+                           "PageUp": "Page_Up", "PageDown": "Page_Down", "Insert": "Insert",
+                           "ArrowUp": "Up", "ArrowDown": "Down", "ArrowLeft": "Left", "ArrowRight": "Right",
+                           "F1": "F1", "F2": "F2", "F3": "F3", "F4": "F4", "F5": "F5", "F6": "F6",
+                           "F7": "F7", "F8": "F8", "F9": "F9", "F10": "F10", "F11": "F11", "F12": "F12"}
                 k = mapping.get(k, k)
-                if len(k) == 1:
+                mods = []
+                if msg.get("ctrl"): mods.append("ctrl")
+                if msg.get("alt"): mods.append("alt")
+                if msg.get("shift"): mods.append("shift")
+                if msg.get("meta"): mods.append("super")
+                if mods and len(k) > 1 or (mods and k == "space"):
+                    combo = "+".join(mods + [k])
+                    e = await asyncio.to_thread(_xdotool, "key", combo)
+                elif mods and len(k) == 1:
+                    combo = "+".join(mods + [k])
+                    e = await asyncio.to_thread(_xdotool, "key", combo)
+                elif len(k) == 1:
                     e = await asyncio.to_thread(_xdotool, "type", "--", k)
                 else:
                     e = await asyncio.to_thread(_xdotool, "key", k)
@@ -800,11 +835,21 @@ async def ws_endpoint(ws: WebSocket):
                     await ws.send_text(json.dumps({"type": "error", "message": e}))
                 continue
             if msg.get("type") == "scroll":
-                dy = int(msg.get("dy", 0))
-                btn = "4" if dy < 0 else "5"
-                e = await asyncio.to_thread(_xdotool, "click", btn)
-                if e:
-                    await ws.send_text(json.dumps({"type": "error", "message": e}))
+                # 修正前はマウス位置を送らず1回だけ click 4/5 していたため、
+                # カーソルがスクロール対象の上にないと効かなかった。
+                # 今はカーソル位置へ移動してから、量に応じた回数だけ1回の xdotool で送る。
+                try:
+                    dy = int(msg.get("dy", 0))
+                    steps = max(1, min(8, int(msg.get("steps", 1))))
+                    x, y = int(msg.get("x", 640)), int(msg.get("y", 360))
+                    btn = "4" if dy < 0 else "5"
+                    e = await asyncio.to_thread(
+                        _xdotool, "mousemove", "--sync", str(x), str(y),
+                        "click", "--repeat", str(steps), "--delay", "15", btn)
+                    if e:
+                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"type": "error", "message": f"スクロール失敗: {e}"}))
                 continue
             if msg.get("type") == "open_url":
                 out = await asyncio.to_thread(do_browser_open_url, str(msg.get("url", "")))

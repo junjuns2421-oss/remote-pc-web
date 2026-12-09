@@ -101,7 +101,7 @@
         <option value="0">最速</option>
       </select>
     </div>
-    <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:crosshair;display:block">
+    <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:crosshair;display:block;touch-action:none">
     <div class="hint" id="screenHint">未接続です。接続して「ブラウザ起動」を押してください。</div>
     <div class="hint">fps: <span id="screenFpsVal">—</span>　遅延: <span id="screenLagVal">—</span></div>
   </section>
@@ -286,31 +286,58 @@ function onScreenshotBlob(blob) {
 }
 function setupScreen() {
   const img = $("screenImg");
-  img.onclick = e => {
+  const pos = e => {
     const r = img.getBoundingClientRect();
-    const x = Math.round((e.clientX - r.left) * 1280 / r.width);
-    const y = Math.round((e.clientY - r.top) * 720 / r.height);
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "mouse", x, y, button: 1 }));
-    setTimeout(requestScreenshot, 50);
+    return {
+      x: Math.round((e.clientX - r.left) * 1280 / r.width),
+      y: Math.round((e.clientY - r.top) * 720 / r.height),
+    };
   };
-  img.onwheel = e => {
+  const send = o => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
+  // 入力遅延の原因は3つあった: (1) click は mouseup まで待つ (2) 操作のたびに
+  // requestScreenshot を入れてストリームと競合していた (3) mousemove が無く、
+  // スクロールはカーソル位置を送らず1回だけだった。以下で全部直す。
+  // ストリームが既に画面を送り続けているので、操作後に画面要求はしない。
+  let lastMove = 0, lastMX = -1, lastMY = -1;
+  img.addEventListener("pointerdown", e => {
     e.preventDefault();
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "scroll", dy: e.deltaY > 0 ? 1 : -1 }));
-    setTimeout(requestScreenshot, 50);
-  };
-  img.onkeydown = e => {
+    img.focus();
+    const { x, y } = pos(e);
+    const btn = e.button === 2 ? 3 : 1;
+    send({ type: "mousedown", x, y, button: btn });
+    try { img.setPointerCapture(e.pointerId); } catch {}
+  });
+  img.addEventListener("pointermove", e => {
+    const now = performance.now();
+    if (now - lastMove < 40) return; // 40msに1回に絞る (xdotool起動が重いため)
+    const { x, y } = pos(e);
+    if (Math.abs(x - lastMX) < 3 && Math.abs(y - lastMY) < 3) return;
+    lastMove = now; lastMX = x; lastMY = y;
+    send({ type: "mousemove", x, y });
+  });
+  img.addEventListener("pointerup", e => {
+    const { x, y } = pos(e);
+    const btn = e.button === 2 ? 3 : 1;
+    send({ type: "mouseup", x, y, button: btn });
+  });
+  img.addEventListener("contextmenu", e => e.preventDefault());
+  // ホイールは passive:false でページスクロールを止め、位置と量を送る。
+  img.addEventListener("wheel", e => {
     e.preventDefault();
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "key", key: e.key }));
-    setTimeout(requestScreenshot, 300);
-  };
+    const { x, y } = pos(e);
+    const steps = Math.max(1, Math.min(6, Math.round(Math.abs(e.deltaY) / 40) || 1));
+    send({ type: "scroll", dy: e.deltaY > 0 ? 1 : -1, steps, x, y });
+  }, { passive: false });
+  img.addEventListener("keydown", e => {
+    e.preventDefault();
+    send({ type: "key", key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey });
+  });
   $("openUrlBtn").onclick = () => {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "open_url", url: $("screenUrl").value.trim() }));
-    setTimeout(requestScreenshot, 1500);
   };
   $("screenStartBtn").onclick = () => {
     sendCmd("vnc_start");
     setTimeout(() => sendCmd("chrome_start"), 2000);
-    setTimeout(requestScreenshot, 3500);
   };
   $("screenRefreshBtn").onclick = () => requestScreenshot();
   $("screenFullBtn").onclick = () => {
