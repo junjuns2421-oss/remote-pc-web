@@ -45,6 +45,9 @@ HOST = os.getenv("HOST", "127.0.0.1")
 TUNNEL_HOSTNAME = os.getenv("TUNNEL_HOSTNAME", "").strip()
 TUNNEL_TOKEN = os.getenv("TUNNEL_TOKEN", "").strip()
 TUNNEL_NAME = os.getenv("TUNNEL_NAME", "").strip()
+# TUNNEL_MODE: ""=自動 (TOKEN/NAMEがあれば named、なければ quick)
+# "funnel"=Tailscale Funnel (別途 `tailscale funnel --bg 8000` で公開し、cloudflaredは立てない。完全無料・固定URL用)
+TUNNEL_MODE = os.getenv("TUNNEL_MODE", "").strip().lower()
 
 # api.trycloudflare.com (APIエンドポイント) を誤って拾わないよう除外する。
 # 発行されるURLは https://<ランダム>.trycloudflare.com の形。
@@ -143,6 +146,15 @@ async def run_cloudflared_loop():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if TUNNEL_MODE == "funnel":
+        # Tailscale Funnel: cloudflaredは立てない。固定URLをGistに書くだけ。
+        # 公開は別途 `sudo tailscale funnel --bg 8000` で行う。
+        if TUNNEL_HOSTNAME:
+            await update_gist(f"https://{TUNNEL_HOSTNAME}")
+        else:
+            print("[tunnel] funnelモードですが TUNNEL_HOSTNAME が未設定です", flush=True)
+        yield
+        return
     task = asyncio.create_task(run_cloudflared_loop())
     yield
     task.cancel()
