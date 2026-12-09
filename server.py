@@ -529,20 +529,73 @@ def do_display_fix() -> str:
     return "\n".join(msgs)
 
 
+def _gnome_env() -> dict:
+    """GNOME セッション (gdm / gnome-shell) の環境変数を /proc から拾う。
+    サーバー自身の DBUS_SESSION_BUS_ADDRESS では GDM の Mutter に届かないため。"""
+    home = os.path.expanduser("~")
+    base = dict(os.environ, DISPLAY=":1",
+                XAUTHORITY=os.path.join(home, ".Xauthority"))
+    for name in ("gdm", "gnome-shell"):
+        try:
+            out = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True, timeout=5)
+            for pid in out.stdout.split():
+                try:
+                    raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+                    env = dict(base)
+                    for item in raw:
+                        if b"=" in item:
+                            k, v = item.decode(errors="ignore").split("=", 1)
+                            if k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+                                env[k] = v
+                    if "DBUS_SESSION_BUS_ADDRESS" in env:
+                        return env
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return base
+
+
 def do_screen_on() -> str:
-    """本物の画面 (:1) をつける。"""
+    """本物の画面 (:1) をつける。成功したかどうかを結果で返す (以前は常に成功表示だったバグを修正)。"""
     if platform.system() == "Windows":
         return "画面ONは Ubuntu 用です"
-    home = os.path.expanduser("~")
-    env = dict(os.environ, DISPLAY=":1",
-               XAUTHORITY=os.path.join(home, ".Xauthority"))
-    subprocess.run(["xset", "dpms", "force", "on"], capture_output=True, timeout=5, env=env)
-    subprocess.run(
+    env = _gnome_env()
+    out: list[str] = []
+    r = subprocess.run(["xset", "dpms", "force", "on"], capture_output=True, text=True, timeout=5, env=env)
+    out.append(f"xset dpms on: rc={r.returncode} {r.stderr.strip()[:200]}".strip())
+    r = subprocess.run(
         ["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.DisplayConfig",
          "--object-path", "/org/gnome/Mutter/DisplayConfig",
          "--method", "org.gnome.Mutter.DisplayConfig.SetPowerSaveMode", "0"],
-        capture_output=True, timeout=5, env=env)
-    return "画面をONにしました。"
+        capture_output=True, text=True, timeout=5, env=env)
+    out.append(f"gdbus PowerSaveMode 0: rc={r.returncode} {r.stdout.strip()[:100]} {r.stderr.strip()[:200]}".strip())
+    # ロック解除も試す (画面がロック画面のままの場合)
+    r = subprocess.run(["loginctl", "unlock-sessions"], capture_output=True, text=True, timeout=5)
+    out.append(f"loginctl unlock: rc={r.returncode}")
+    ok = "rc=0" in out[0] or "rc=0" in out[1]
+    return ("画面ONを試しました (成功した方法があるか確認してください):\n" if ok else "画面ONは失敗しました。GDM再起動が必要です:\n") + "\n".join(out)
+
+
+def do_display_diag() -> str:
+    """画面が真っ黒の原因を調べる。GDM / セッション / ディスプレイの状態を返す。"""
+    if platform.system() == "Windows":
+        return "Ubuntu 用です"
+    out: list[str] = []
+    for cmd in [
+        ["systemctl", "is-active", "gdm"],
+        ["systemctl", "is-active", "systemd-logind"],
+        ["loginctl", "list-sessions"],
+        ["ls", "/tmp/.X11-unix/"],
+    ]:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        out.append(f"$ {' '.join(cmd)} -> rc={r.returncode}\n{(r.stdout or r.stderr).strip()[:500]}")
+    r = subprocess.run(["ps", "aux"], capture_output=True, text=True, timeout=5)
+    lines = [ln for ln in r.stdout.splitlines() if any(k in ln for k in ("gdm", "gnome-shell", "Xorg", "Xwayland", "mutter")) and "grep" not in ln]
+    out.append("プロセス:\n" + ("\n".join(lines[:10]) if lines else "(gdm/gnome-shell/Xorg なし)"))
+    r = subprocess.run(["systemctl", "status", "gdm", "--no-pager"], capture_output=True, text=True, timeout=5)
+    out.append("gdm status:\n" + r.stdout[:800])
+    return "\n\n".join(out)
 
 
 # --- ここにコマンドを追加するだけで /ws と /api/cmd から呼べるようになる ---
@@ -560,6 +613,7 @@ COMMANDS: dict[str, callable] = {
     "screen_off": do_screen_off,
     "screen_on": do_screen_on,
     "display_fix": do_display_fix,
+    "display_diag": do_display_diag,
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }
