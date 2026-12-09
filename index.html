@@ -76,6 +76,22 @@
   </section>
 
   <section class="card">
+    <strong>仮想ブラウザ（埋め込み）</strong>
+    <p class="hint">別タブは開きません。今の接続だけで画面を送ります。画像をタップでクリック、画像をタップしてからキーボード入力、ホイールでスクロール。</p>
+    <div class="row" style="margin-top:8px">
+      <input id="screenUrl" type="text" autocomplete="off" placeholder="https://example.com" style="flex:1;min-width:0">
+      <button id="openUrlBtn" type="button" style="flex:0 0 auto;min-width:70px;" disabled>開く</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="screenStartBtn" type="button" disabled>ブラウザ起動</button>
+      <button id="screenRefreshBtn" type="button" disabled>画面更新</button>
+      <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
+    </div>
+    <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:crosshair;display:block">
+    <div class="hint" id="screenHint">未接続です。接続して「ブラウザ起動」を押してください。</div>
+  </section>
+
+  <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <strong>ログ</strong><button id="clearBtn" type="button" style="flex:0 0 auto;min-width:60px;padding:6px 8px;font-size:13px">消去</button>
     </div>
@@ -194,7 +210,7 @@ function switchToHttp(reason) {
   log("WebSocketが使えないため HTTPモードに切り替えます。(" + reason + ")");
   $("stWs").textContent = "HTTPモード"; $("dotWs").className = "dot ok";
   $("stAudio").textContent = "HTTPモード"; $("dotAudio").className = "dot ok";
-  $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = false;
+  $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = false; scheduleScreenshot();
   startHttpAudio();
 }
 async function startHttpAudio() {
@@ -213,18 +229,62 @@ async function startHttpAudio() {
     if (e.name !== "AbortError") log("音声(HTTP)が切れました: " + e.message);
   }
 }
+// --- 埋め込み仮想ブラウザ ---
+let screenTimer = null;
+function requestScreenshot() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot" }));
+}
+function scheduleScreenshot() {
+  clearTimeout(screenTimer);
+  if ($("screenAuto") && $("screenAuto").checked && ws && ws.readyState === WebSocket.OPEN) {
+    screenTimer = setTimeout(requestScreenshot, 700);
+  }
+}
+function setupScreen() {
+  const img = $("screenImg");
+  img.onclick = e => {
+    const r = img.getBoundingClientRect();
+    const x = Math.round((e.clientX - r.left) * 1280 / r.width);
+    const y = Math.round((e.clientY - r.top) * 720 / r.height);
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "mouse", x, y, button: 1 }));
+    setTimeout(requestScreenshot, 300);
+  };
+  img.onwheel = e => {
+    e.preventDefault();
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "scroll", dy: e.deltaY > 0 ? 1 : -1 }));
+    setTimeout(requestScreenshot, 300);
+  };
+  img.onkeydown = e => {
+    e.preventDefault();
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "key", key: e.key }));
+    setTimeout(requestScreenshot, 300);
+  };
+  $("openUrlBtn").onclick = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "open_url", url: $("screenUrl").value.trim() }));
+    setTimeout(requestScreenshot, 1500);
+  };
+  $("screenStartBtn").onclick = () => {
+    sendCmd("vnc_start");
+    setTimeout(() => sendCmd("chrome_start"), 2000);
+    setTimeout(requestScreenshot, 3500);
+  };
+  $("screenRefreshBtn").onclick = () => requestScreenshot();
+}
+setupScreen();
 function connectWs(base) {
   wsOpened = false;
   ws = new WebSocket(wsUrl(base, "/ws"));
   ws.onopen = () => {
     wsOpened = true;
     $("stWs").textContent = "接続中"; $("dotWs").className = "dot ok";
-    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = false;
+    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = false; scheduleScreenshot();
     log("操作用 WebSocket に接続しました。");
   };
   ws.onmessage = e => {
     let msg; try { msg = JSON.parse(e.data); } catch { log(e.data); return; }
     if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
+    if (msg.type === "screenshot") { $("screenImg").src = "data:image/jpeg;base64," + msg.data; $("screenHint").textContent = "画面を表示中（自動更新）"; scheduleScreenshot(); return; }
+    if (msg.type === "screenshot_error") { $("screenHint").textContent = msg.message; log("画面エラー: " + msg.message); return; }
     if (msg.type === "result") log(`[${msg.cmd}] ${msg.ok ? "OK" : "NG"}\n${msg.message}`);
     else if (msg.type === "error") log("エラー: " + msg.message);
   };

@@ -12,7 +12,7 @@ echo "== 1. XFCE + TigerVNC + noVNC を入れる =="
 sudo apt update
 sudo apt install -y xfce4 xfce4-goodies dbus-x11 \
   tigervnc-standalone-server tigervnc-tools \
-  novnc websockify
+  novnc websockify imagemagick xdotool
 
 echo "== 2. Google Chrome を入れる (x86_64用 .deb。snapのChromiumはVNCで動かないため) =="
 if ! command -v google-chrome-stable >/dev/null 2>&1; then

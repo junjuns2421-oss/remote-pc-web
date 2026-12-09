@@ -10,6 +10,7 @@ Ubuntu / Windows 11 両対応 (platform.system() で判別)
 使い方: python server.py  (PORT は .env で変更可)
 """
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 import json
 import os
@@ -48,6 +49,10 @@ TUNNEL_NAME = os.getenv("TUNNEL_NAME", "").strip()
 # TUNNEL_MODE: ""=自動 (TOKEN/NAMEがあれば named、なければ quick)
 # "funnel"=Tailscale Funnel (別途 `tailscale funnel --bg 8000` で公開し、cloudflaredは立てない。完全無料・固定URL用)
 TUNNEL_MODE = os.getenv("TUNNEL_MODE", "").strip().lower()
+# 埋め込み仮想ブラウザの画面 (TigerVNC :1、1280x720)
+SCREEN_DISPLAY = os.getenv("SCREEN_DISPLAY", ":1")
+SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", "1280"))
+SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", "720"))
 
 # api.trycloudflare.com (APIエンドポイント) を誤って拾わないよう除外する。
 # 発行されるURLは https://<ランダム>.trycloudflare.com の形。
@@ -311,6 +316,88 @@ def do_chrome_start() -> str:
     return "仮想デスクトップ :1 で Chrome を開きました。noVNC の画面で確認してください。"
 
 
+# --- 埋め込み仮想ブラウザ (スクリーンショット + xdotool) ---
+# noVNC の別URLを開かず、今の /ws だけで画面を送る。i-FILTER の URL ブロックを受けない。
+def _screen_env() -> dict:
+    home = os.path.expanduser("~")
+    return dict(os.environ, DISPLAY=SCREEN_DISPLAY,
+                XAUTHORITY=os.path.join(home, ".Xauthority"))
+
+
+def capture_screen() -> tuple[str | None, str]:
+    """仮想デスクトップの画面を JPEG base64 で返す。(data, error)"""
+    if platform.system() == "Windows":
+        return None, "画面キャプチャは Ubuntu 用です"
+    # 1) ImageMagick の import (軽い・速い)
+    try:
+        out = subprocess.run(
+            ["import", "-window", "root", "-display", SCREEN_DISPLAY,
+             "-quality", "60", "-resize", "1024x576", "jpg:-"],
+            capture_output=True, timeout=8,
+        )
+        if out.returncode == 0 and out.stdout:
+            return base64.b64encode(out.stdout).decode(), ""
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        err_import = str(e)
+    else:
+        err_import = out.stderr.decode(errors="ignore")[:200] if out.stderr else "import が失敗しました"
+    # 2) フォールバック: ffmpeg x11grab
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error",
+             "-f", "x11grab", "-video_size", f"{SCREEN_WIDTH}x{SCREEN_HEIGHT}",
+             "-i", SCREEN_DISPLAY, "-frames:v", "1", "-q:v", "5",
+             "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+            capture_output=True, timeout=8,
+        )
+        if out.returncode == 0 and out.stdout:
+            return base64.b64encode(out.stdout).decode(), ""
+    except Exception as e:
+        return None, f"画面が取れませんでした (import: {err_import} / ffmpeg: {e})。VNC :1 が動いているか確認してください (vnc_start)。"
+    return None, f"画面が取れませんでした (import: {err_import})。VNC :1 が動いているか確認してください (vnc_start)。"
+    return None, "画面が取れませんでした"
+
+
+def _xdotool(*args: str) -> str:
+    try:
+        out = subprocess.run(["xdotool", *args], capture_output=True, text=True,
+                             timeout=5, env=_screen_env())
+        if out.returncode != 0:
+            return f"xdotool 失敗: {(out.stderr or '').strip()}"
+        return ""
+    except FileNotFoundError:
+        return "xdotool がありません。sudo apt install -y xdotool を実行してください。"
+    except Exception as e:
+        return f"xdotool エラー: {e}"
+
+
+def do_browser_open_url(url: str) -> str:
+    """仮想デスクトップで Chrome に URL を開く。"""
+    if platform.system() == "Windows":
+        return "仮想ブラウザは Ubuntu 用です"
+    url = (url or "").strip()
+    if not url:
+        return do_chrome_start()
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    vnc, _ = _vnc_running()
+    if not vnc:
+        return "VNC :1 が動いていません。先に vnc_start を実行してください。"
+    home = os.path.expanduser("~")
+    try:
+        subprocess.Popen(
+            ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             f"--user-data-dir={home}/.chrome-profile", url],
+            env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        return "google-chrome-stable が見つかりません。bash setup-vnc.sh を実行してください。"
+    return f"Chrome で開きました: {url}"
+
+
 # --- ここにコマンドを追加するだけで /ws と /api/cmd から呼べるようになる ---
 # 値: 引数なしで str を返す関数。シェル1行なら lambda: subprocess.check_output(...)
 # 例) "lmstudio_start": lambda: subprocess.check_output(
@@ -419,6 +506,47 @@ async def ws_endpoint(ws: WebSocket):
                 continue
             if msg.get("type") == "ping":
                 await ws.send_text(json.dumps({"type": "pong"}))
+                continue
+            # --- 埋め込み仮想ブラウザ ---
+            if msg.get("type") == "screenshot":
+                data, err = await asyncio.to_thread(capture_screen)
+                if data:
+                    await ws.send_text(json.dumps({"type": "screenshot", "data": data, "w": SCREEN_WIDTH, "h": SCREEN_HEIGHT}))
+                else:
+                    await ws.send_text(json.dumps({"type": "screenshot_error", "message": err}))
+                continue
+            if msg.get("type") == "mouse":
+                try:
+                    x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    btn = int(msg.get("button", 1))
+                    e = _xdotool("mousemove", "--sync", str(x), str(y), "click", str(btn))
+                    if e:
+                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
+                continue
+            if msg.get("type") == "key":
+                k = str(msg.get("key", ""))
+                mapping = {"Enter": "Return", "Backspace": "BackSpace", " ": "space",
+                           "ArrowUp": "Up", "ArrowDown": "Down", "ArrowLeft": "Left", "ArrowRight": "Right"}
+                k = mapping.get(k, k)
+                if len(k) == 1:
+                    e = _xdotool("type", "--", k)
+                else:
+                    e = _xdotool("key", k)
+                if e:
+                    await ws.send_text(json.dumps({"type": "error", "message": e}))
+                continue
+            if msg.get("type") == "scroll":
+                dy = int(msg.get("dy", 0))
+                btn = "4" if dy < 0 else "5"
+                e = _xdotool("click", btn)
+                if e:
+                    await ws.send_text(json.dumps({"type": "error", "message": e}))
+                continue
+            if msg.get("type") == "open_url":
+                out = do_browser_open_url(str(msg.get("url", "")))
+                await ws.send_text(json.dumps({"type": "result", "cmd": "open_url", "ok": True, "message": out}))
                 continue
 
             cmd = msg.get("cmd", "")
