@@ -241,8 +241,66 @@ grep -E "tunnel|gist" server.log | tail -20
      承認後も、Quick Tunnel には戻さないこと (また変わってブロックされる)。
 
 > 注意: 固定ドメインにしても、i-FILTER の承認が下りるまでは使えない。
-> 承認が難しい場合は Chrome リモートデスクトップ
-> (https://remotedesktop.google.com) が代替案になる。
+> 承認が難しい場合は、完全無料の Tailscale Funnel (下記) を検討すること。
+> Chrome リモートデスクトップは 2026-12-09 に規制対象と確認されたため代替案にならない。
+
+## 完全無料・固定URL (Tailscale Funnel) — 推奨
+
+ドメイン購入なしで固定URLが取れる。無料の個人プランで
+`https://<マシン名>.<tailnet>.ts.net` が固定で使え、ポート開放も不要。
+Chrome リモートデスクトップが規制された環境での代替案。
+
+1. **Tailscale アカウントを作る** (無料)
+   - https://login.tailscale.com で `junjuns2421@gmail.com` 等で登録。
+   - 管理コンソール → DNS → MagicDNS と HTTPS Certificates を有効化。
+   - Access Controls で Funnel を有効化 (初回の `tailscale funnel` 実行時に案内が出る場合もある)。
+
+2. **メインPC (Ubuntu) に入れる**
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+tailscale status
+```
+
+   `tailscale up` で出るURLをブラウザで開いてログインする。
+
+3. **Funnel を起動する**
+
+```bash
+sudo tailscale funnel --bg 8000
+tailscale funnel status
+```
+
+   出力例: `https://suzuki-istdei-s2a6.tail1234.ts.net/` のように固定URLが出る。
+   これを控える。止めるときは `sudo tailscale funnel off`。
+
+4. **メインPCの `.env` に書く**
+
+```bash
+TUNNEL_MODE=funnel
+TUNNEL_HOSTNAME=suzuki-istdei-s2a6.tail1234.ts.net
+```
+
+   `https://` は付けない。`TUNNEL_MODE=funnel` のとき server.py は
+   cloudflared を立てず、起動時に Gist へこの固定URLを書くだけ。
+
+5. **サーバーを更新して再起動**
+
+```bash
+cd ~/remote-pc-web
+git pull
+pkill -f "python server.py"
+nohup ./venv/bin/python server.py > server.log 2>&1 &
+grep -E "tunnel|gist" server.log | tail -20
+```
+
+6. **フィルタ外で確認してから Chrome OS で試す**
+   - 自宅回線 / スマホ回線で `https://<ts.netのURL>/` を開き
+     `{"ok":true,...}` が返れば成功。
+   - Chrome OS で同じURLを開く。i-FILTER でブロックされる場合は、
+     この固定URL1つだけを許可申請する (`docs/ifilter-request.md` の
+     URLを ts.net のものに置き換える)。
 
 ## トラブルシューティング
 
