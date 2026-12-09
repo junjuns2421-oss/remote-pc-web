@@ -378,9 +378,82 @@ def _capture_once() -> tuple[bytes | None, str, float]:
     return None, f"画面が取れませんでした (import: {err_import})。VNC :2 が動いているか確認してください (vnc_start)。", (time.monotonic() - started) * 1000
 
 
+def _screen_worker_ffmpeg() -> bool:
+    """ffmpeg を常駐させ、x11grab から MJPEG を連続で読む。1枚でも取れれば True。
+    毎回プロセスを立てる import より速い (1枚あたりの起動コストがない)。"""
+    try:
+        proc = subprocess.Popen(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error",
+             "-f", "x11grab", "-framerate", "10",
+             "-video_size", f"{SCREEN_WIDTH}x{SCREEN_HEIGHT}",
+             "-i", SCREEN_DISPLAY, "-q:v", "5",
+             "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+    except Exception as e:
+        with _screen_lock:
+            _screen_cache["error"] = f"ffmpeg 起動失敗: {e}"
+        return False
+    buf = bytearray()
+    got_frame = False
+    last_frame_ts = time.time()
+    try:
+        assert proc.stdout is not None
+        while True:
+            if proc.poll() is not None:
+                break
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            buf += chunk
+            # JPEG (SOI 0xFFD8 ... EOI 0xFFD9) を切り出す
+            while True:
+                start = buf.find(b"\xff\xd8")
+                if start < 0:
+                    buf.clear()
+                    break
+                end = buf.find(b"\xff\xd9", start + 2)
+                if end < 0:
+                    if start > 0:
+                        del buf[:start]
+                    if len(buf) > 5_000_000:
+                        del buf[:-100_000]
+                    break
+                frame = bytes(buf[start:end + 2])
+                del buf[:end + 2]
+                with _screen_lock:
+                    _screen_cache["data"] = frame
+                    _screen_cache["ts"] = time.time()
+                    _screen_cache["error"] = ""
+                    _screen_cache["capture_ms"] = 100
+                got_frame = True
+                last_frame_ts = time.time()
+            if time.time() - last_frame_ts > 5:
+                break
+    except Exception as e:
+        with _screen_lock:
+            _screen_cache["error"] = f"ffmpeg 読み取り失敗: {e}"
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return got_frame
+
+
 def _screen_worker():
-    """常時キャプチャして最新フレームだけを保持する。取得にかかった時間も記録する。"""
+    """常時キャプチャして最新フレームだけを保持する。
+    まず常駐 ffmpeg を試し、ダメなら従来の import ループにフォールバックする。"""
     while True:
+        if _screen_worker_ffmpeg():
+            # ffmpeg が生きている間は上で回り続ける。死んだらすぐ再試行する。
+            time.sleep(0.2)
+            continue
+        # フォールバック: import で1枚ずつ取る
         data, err, ms = _capture_once()
         with _screen_lock:
             if data:
@@ -391,8 +464,7 @@ def _screen_worker():
             else:
                 _screen_cache["error"] = err
                 _screen_cache["capture_ms"] = ms
-        # 取得が速ければすぐ次へ、遅ければ少し休む。CPUに余裕がある前提で待たない。
-        time.sleep(0.02)
+        time.sleep(0.5)
 
 
 def ensure_screen_worker():
