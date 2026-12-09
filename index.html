@@ -44,6 +44,7 @@
     <div class="row" style="margin-top:12px">
       <button id="saveBtn" type="button">保存</button>
       <button id="connectBtn" type="button" class="primary">接続</button>
+      <button id="wakeBtn" type="button">PCを起こす (WOL)</button>
       <button id="disconnectBtn" type="button" disabled>切断</button>
     </div>
     <p class="hint">Token・Gist ID はこの端末の localStorage にだけ保存し、コードには書きません。Gist は Secret にしてください。</p>
@@ -355,6 +356,20 @@ $("screenPowerSave").onchange = () => {
   if ($("screenPowerSave").checked) { sel.value = "1000"; }
   else { sel.value = "100"; }
   stopScreenStream(); setTimeout(startScreenStream, 100);
+};
+$("wakeBtn").onclick = async () => {
+  const token = $("token").value.trim();
+  const gistId = $("gist").value.trim();
+  if (!token || !gistId) { log("Token と Gist ID を入力して保存してください。"); return; }
+  try {
+    const r = await fetch(`https://api.github.com/gists/${gistId}`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+      body: JSON.stringify({ files: { "wake.json": { content: JSON.stringify({ wake: true }) } } }),
+    });
+    if (!r.ok) throw new Error("GitHub: " + r.status);
+    log("起こす信号を送りました。タブレットが30秒以内にマジックパケットを送ります。1〜2分待ってください。");
+  } catch (e) { log("起こす信号に失敗: " + e.message); }
 };
 function connectWs(base) {
   wsOpened = false;
