@@ -455,6 +455,44 @@ def do_browser_open_url(url: str) -> str:
     return f"Chrome で開きました: {url}"
 
 
+def do_screen_off() -> str:
+    """本物の画面 (:1) を消す。モニターの電源ボタンが一番確実だが、ソフトからも試みる。"""
+    if platform.system() == "Windows":
+        return "画面OFFは Ubuntu 用です"
+    home = os.path.expanduser("~")
+    env = dict(os.environ, DISPLAY=":1",
+               XAUTHORITY=os.path.join(home, ".Xauthority"))
+    # X の場合
+    r = subprocess.run(["xset", "dpms", "force", "off"], capture_output=True, text=True, timeout=5, env=env)
+    if r.returncode == 0:
+        return "画面をOFFにしました (DPMS)。戻すには screen_on か、モニターの電源ボタン / マウス・キー操作です。"
+    # Wayland (GNOME) の場合
+    r = subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.DisplayConfig",
+         "--object-path", "/org/gnome/Mutter/DisplayConfig",
+         "--method", "org.gnome.Mutter.DisplayConfig.SetPowerSaveMode", "1"],
+        capture_output=True, text=True, timeout=5, env=env)
+    if r.returncode == 0:
+        return "画面をOFFにしました (Wayland PowerSave)。戻すには screen_on です。"
+    return "ソフトから画面を消せませんでした。モニター本体の電源ボタンを使ってください。"
+
+
+def do_screen_on() -> str:
+    """本物の画面 (:1) をつける。"""
+    if platform.system() == "Windows":
+        return "画面ONは Ubuntu 用です"
+    home = os.path.expanduser("~")
+    env = dict(os.environ, DISPLAY=":1",
+               XAUTHORITY=os.path.join(home, ".Xauthority"))
+    subprocess.run(["xset", "dpms", "force", "on"], capture_output=True, timeout=5, env=env)
+    subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.DisplayConfig",
+         "--object-path", "/org/gnome/Mutter/DisplayConfig",
+         "--method", "org.gnome.Mutter.DisplayConfig.SetPowerSaveMode", "0"],
+        capture_output=True, timeout=5, env=env)
+    return "画面をONにしました。"
+
+
 # --- ここにコマンドを追加するだけで /ws と /api/cmd から呼べるようになる ---
 # 値: 引数なしで str を返す関数。シェル1行なら lambda: subprocess.check_output(...)
 # 例) "lmstudio_start": lambda: subprocess.check_output(
@@ -467,6 +505,8 @@ COMMANDS: dict[str, callable] = {
     "vnc_stop": do_vnc_stop,
     "vnc_status": do_vnc_status,
     "chrome_start": do_chrome_start,
+    "screen_off": do_screen_off,
+    "screen_on": do_screen_on,
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }

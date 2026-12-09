@@ -350,6 +350,44 @@ tailscale funnel status
 - 仮想デスクトップはメインPCの実際の画面 (:1) とは別 (:2) なので、
   メインPCの画面を直接見るわけではない。
 
+## 画面OFF・省電力で動かす (最終仕上げ)
+
+画面を消しても PC は止まらないようにする。仮想デスクトップ :2 は
+本物の画面 (:1) とは別なので、画面OFFにしても埋め込みブラウザは動く。
+
+### 1回だけの設定 (メインPC)
+
+```bash
+cd ~/remote-pc-web
+git pull
+bash setup-powersave.sh
+```
+
+- GNOME: 放置してもサスペンドしない、画面ブランクは5分後、ロックはしない。
+- systemd: sleep / suspend / hibernate をマスクし、フタ・電源ボタンを
+  押してもサスペンドしない (`/etc/systemd/logind.conf.d/remote-pc.conf`)。
+
+### 画面を消す方法
+
+- 一番確実なのは **モニター本体の電源ボタン**。PCは動いたまま。
+- 自動で消す場合は5分放置するとブランクになる。
+- すぐ消したい場合は Chrome OS の Pages で **「画面OFF」** ボタンを押す
+  (サーバーの `screen_off` コマンド)。戻すときは **「画面ON」**。
+  ソフトから消せない場合はモニターの電源ボタンを使うこと。
+- メインPCで直接消す場合: `bash screen-off.sh`
+
+### 再起動後も自動で動かす (任意)
+
+```bash
+bash setup-autostart.sh
+```
+
+- `remote-pc-web.service` (user): server.py を自動起動・常駐。
+- `remote-pc-vnc.service` (user): VNC :2 を自動起動。
+- `remote-pc-funnel.service` (system): Tailscale Funnel を自動起動。
+- 画面がなくても (ヘッドレスでも) 動く。止めるときは
+  `systemctl --user stop remote-pc-web.service`。
+
 ## トラブルシューティング
 
 | 症状 | 確認すること |
