@@ -1,0 +1,377 @@
+"""
+メインPC側バックエンド: FastAPI + Uvicorn + WebSockets
+- /ws    : 遠隔操作・ステータス取得 (テキストJSON)
+- /audio : システム音声ストリーミング (24kHz / mono / s16le, 4800バイト ≒ 0.1秒単位)
+- 起動時に cloudflared Quick Tunnel を立て、発行URLを Secret Gist の tunnel.json に書き込む
+
+Ubuntu / Windows 11 両対応 (platform.system() で判別)
+使い方: python server.py  (PORT は .env で変更可)
+"""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import threading
+import time
+from datetime import timedelta
+
+import httpx
+import psutil
+from dotenv import load_dotenv
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+
+load_dotenv()
+
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GIST_ID = os.getenv("GIST_ID", "")
+# Windows 用: ffmpeg の DirectShow オーディオデバイス名
+# 例: "Stereo Mix (Realtek(R) Audio)" / "virtual-audio-capturer" など
+# 確認方法: ffmpeg -list_devices true -f dshow -i dummy
+AUDIO_DEVICE = os.getenv("AUDIO_DEVICE", "")
+PORT = int(os.getenv("PORT", "8000"))
+HOST = os.getenv("HOST", "127.0.0.1")
+
+# api.trycloudflare.com (APIエンドポイント) を誤って拾わないよう除外する。
+# 発行されるURLは https://<ランダム>.trycloudflare.com の形。
+TUNNEL_RE = re.compile(r"https://(?!api\.)[a-zA-Z0-9\-]+\.trycloudflare\.com")
+CHUNK_BYTES = 4800  # 24000Hz * 2byte * 0.1s
+HEARTBEAT_SEC = 20
+
+_current_tunnel_url: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Gist へのトンネルURL書き込み
+# ---------------------------------------------------------------------------
+async def update_gist(url: str) -> bool:
+    """Secret Gist 内の tunnel.json を {"url": "..."} で更新する。"""
+    global _current_tunnel_url
+    if url == _current_tunnel_url:
+        return True
+    if not GITHUB_TOKEN or not GIST_ID:
+        print("[gist] GITHUB_TOKEN / GIST_ID が未設定のため更新をスキップ", flush=True)
+        return False
+    payload = {
+        "files": {
+            "tunnel.json": {"content": json.dumps({"url": url}, ensure_ascii=False)}
+        }
+    }
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.patch(
+                f"https://api.github.com/gists/{GIST_ID}",
+                headers=headers, json=payload,
+            )
+            r.raise_for_status()
+        _current_tunnel_url = url
+        print(f"[gist] tunnel.json を更新: {url}", flush=True)
+        return True
+    except Exception as e:
+        print(f"[gist] 更新失敗: {e}", flush=True)
+        return False
+
+
+async def run_cloudflared_loop():
+    """cloudflared Quick Tunnel を起動し、stderr からURLを抽出して Gist に書く。
+    すぐ終了した場合は 30 秒待ってから再起動する (失敗時の連打防止)。"""
+    while True:
+        started = time.monotonic()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "cloudflared", "tunnel", "--url", f"http://{HOST}:{PORT}",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            print("[tunnel] cloudflared が見つかりません。PATHを確認してください。", flush=True)
+            await asyncio.sleep(30)
+            continue
+
+        print("[tunnel] cloudflared を起動しました", flush=True)
+        # stderr を行単位で読む (URLはここに出る)
+        assert proc.stderr is not None
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            text = line.decode(errors="ignore").rstrip()
+            if text:
+                print(f"[cloudflared] {text}", flush=True)
+            m = TUNNEL_RE.search(text)
+            if m:
+                await update_gist(m.group(0))
+
+        await proc.wait()
+        lived = time.monotonic() - started
+        wait = 30 if lived < 10 else 5
+        print(f"[tunnel] cloudflared が終了しました({lived:.1f}秒稼働)。{wait}秒後に再起動します", flush=True)
+        await asyncio.sleep(wait)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(run_cloudflared_loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="remote-pc-web", lifespan=lifespan)
+
+
+@app.get("/")
+async def health():
+    return JSONResponse({
+        "ok": True, "os": platform.system(),
+        "tunnel_url": _current_tunnel_url,
+    })
+
+
+# ---------------------------------------------------------------------------
+# システム情報 / コマンド定義
+# ---------------------------------------------------------------------------
+def _fmt_uptime() -> str:
+    sec = int(time.time() - psutil.boot_time())
+    return str(timedelta(seconds=sec))
+
+
+def _temperatures() -> str:
+    lines: list[str] = []
+    try:
+        temps = psutil.sensors_temperatures()  # Linux のみ有効なことが多い
+        for name, entries in temps.items():
+            for e in entries:
+                lines.append(f"{name}/{e.label or '':>s}: {e.current:.1f}°C")
+    except Exception:
+        pass
+    if not lines:
+        # NVIDIA GPU があれば nvidia-smi で取得
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=temperature.gpu",
+                 "--format=csv,noheader"],
+                text=True, timeout=5,
+            ).strip()
+            if out:
+                lines.append(f"GPU: {out}°C")
+        except Exception:
+            pass
+    return "\n".join(lines) if lines else "温度情報なし (センサー未対応)"
+
+
+def get_status_text() -> str:
+    mem = psutil.virtual_memory()
+    cpu = psutil.cpu_percent(interval=0.5)
+    return (
+        f"OS: {platform.system()} {platform.release()} ({platform.machine()})\n"
+        f"稼働時間: {_fmt_uptime()}\n"
+        f"CPU使用率: {cpu:.1f}%  /  CPU数: {psutil.cpu_count()}\n"
+        f"メモリ: {mem.used // 1024 // 1024}MB / {mem.total // 1024 // 1024}MB "
+        f"({mem.percent:.1f}%)\n"
+        f"温度:\n{_temperatures()}"
+    )
+
+
+def _run_detached(cmd: list[str]) -> str:
+    """再起動/シャットダウンは返信後に実行するため、1秒遅延で別スレッドから呼ぶ。"""
+    def _do():
+        time.sleep(1)
+        try:
+            subprocess.Popen(cmd)
+        except Exception as e:
+            print(f"[cmd] 実行失敗 {cmd}: {e}", flush=True)
+    threading.Thread(target=_do, daemon=True).start()
+    return f"実行します: {' '.join(cmd)}"
+
+
+def do_reboot() -> str:
+    if platform.system() == "Windows":
+        return _run_detached(["shutdown", "/r", "/t", "0"])
+    # Linux: sudo NOPASSWD 設定が必要 (README参照)。sudoなしで動く環境なら sudo を外す。
+    return _run_detached(["sudo", "-n", "shutdown", "-r", "now"])
+
+
+def do_shutdown() -> str:
+    if platform.system() == "Windows":
+        return _run_detached(["shutdown", "/s", "/t", "0"])
+    return _run_detached(["sudo", "-n", "shutdown", "-h", "now"])
+
+
+# --- ここにコマンドを追加するだけで /ws から呼べるようになる ---
+# 値: 引数なしで str を返す関数。シェル1行なら lambda: subprocess.check_output(...)
+# 例) "lmstudio_start": lambda: subprocess.check_output(
+#         ["lm-studio", "server", "start"], text=True, timeout=30)
+COMMANDS: dict[str, callable] = {
+    "status": get_status_text,
+    "reboot": do_reboot,
+    "shutdown": do_shutdown,
+    # "lmstudio_start": ...,
+    # "lmstudio_stop": ...,
+}
+
+
+# ---------------------------------------------------------------------------
+# /ws : 遠隔操作 + ハートビート
+# ---------------------------------------------------------------------------
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    print("[/ws] 接続", flush=True)
+    stop = asyncio.Event()
+
+    async def heartbeat():
+        try:
+            while not stop.is_set():
+                await asyncio.sleep(HEARTBEAT_SEC)
+                await ws.send_text(json.dumps({"type": "ping", "ts": time.time()}))
+        except Exception:
+            pass
+
+    hb = asyncio.create_task(heartbeat())
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await ws.send_text(json.dumps({"type": "error", "message": "JSONではありません"}))
+                continue
+
+            if msg.get("type") == "pong":
+                continue
+            if msg.get("type") == "ping":
+                await ws.send_text(json.dumps({"type": "pong"}))
+                continue
+
+            cmd = msg.get("cmd", "")
+            fn = COMMANDS.get(cmd)
+            if fn is None:
+                await ws.send_text(json.dumps({
+                    "type": "result", "cmd": cmd,
+                    "ok": False,
+                    "message": f"不明なコマンド: {cmd} (利用可: {', '.join(COMMANDS)})",
+                }))
+                continue
+            try:
+                out = fn()
+                await ws.send_text(json.dumps({
+                    "type": "result", "cmd": cmd, "ok": True, "message": str(out),
+                }))
+            except Exception as e:
+                await ws.send_text(json.dumps({
+                    "type": "result", "cmd": cmd, "ok": False, "message": f"実行エラー: {e}",
+                }))
+    except WebSocketDisconnect:
+        print("[/ws] 切断", flush=True)
+    finally:
+        stop.set()
+        hb.cancel()
+
+
+# ---------------------------------------------------------------------------
+# /audio : ffmpeg でシステム音声をキャプチャして PCM で流す
+# ---------------------------------------------------------------------------
+def build_ffmpeg_cmd() -> list[str]:
+    if platform.system() == "Windows":
+        if not AUDIO_DEVICE:
+            raise RuntimeError(
+                "AUDIO_DEVICE が未設定です。.env に DirectShow デバイス名を設定してください。"
+                "(確認: ffmpeg -list_devices true -f dshow -i dummy)"
+            )
+        return [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-f", "dshow", "-i", f"audio={AUDIO_DEVICE}",
+            "-ar", "24000", "-ac", "1", "-f", "s16le", "-",
+        ]
+    # Ubuntu (PulseAudio / PipeWire): 既定シンクの .monitor から取る
+    sink = subprocess.check_output(
+        ["pactl", "get-default-sink"], text=True, timeout=5,
+    ).strip()
+    monitor = f"{sink}.monitor"
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "pulse", "-i", monitor,
+        "-ar", "24000", "-ac", "1", "-f", "s16le", "-",
+    ]
+
+
+@app.websocket("/audio")
+async def audio_endpoint(ws: WebSocket):
+    await ws.accept()
+    print("[/audio] 接続", flush=True)
+    try:
+        cmd = build_ffmpeg_cmd()
+    except Exception as e:
+        await ws.send_text(json.dumps({"type": "error", "message": str(e)}))
+        await ws.close()
+        return
+
+    print(f"[/audio] ffmpeg 起動: {' '.join(cmd)}", flush=True)
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    send_lock = asyncio.Lock()
+    stop = asyncio.Event()
+
+    async def heartbeat():
+        # 音声が流れていれば実質キープアライブになるが、無音時も切断防止のため ping を送る
+        try:
+            while not stop.is_set():
+                await asyncio.sleep(HEARTBEAT_SEC)
+                async with send_lock:
+                    await ws.send_text(json.dumps({"type": "ping", "ts": time.time()}))
+        except Exception:
+            pass
+
+    async def log_stderr():
+        assert proc.stderr is not None
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            print(f"[ffmpeg] {line.decode(errors='ignore').rstrip()}", flush=True)
+
+    hb = asyncio.create_task(heartbeat())
+    log_task = asyncio.create_task(log_stderr())
+    try:
+        assert proc.stdout is not None
+        while True:
+            data = await proc.stdout.read(CHUNK_BYTES)
+            if not data:
+                break
+            async with send_lock:
+                await ws.send_bytes(data)
+    except WebSocketDisconnect:
+        print("[/audio] 切断", flush=True)
+    except Exception as e:
+        print(f"[/audio] エラー: {e}", flush=True)
+    finally:
+        stop.set()
+        hb.cancel()
+        log_task.cancel()
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                proc.kill()
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("server:app", host="0.0.0.0", port=PORT, log_level="info")

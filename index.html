@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Remote PC — 操作 & 音声</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --card:#1a1d24; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa3b2; --accent:#4da3ff; --danger:#ff5c5c; --ok:#3ecf6f; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  p.sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  label { display:block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  label:first-child { margin-top: 0; }
+  input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0f1115; color: var(--text); font-size: 15px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { flex: 1; min-width: 110px; padding: 12px 10px; border-radius: 10px; border: 1px solid var(--line); background: #242832; color: var(--text); font-size: 15px; cursor: pointer; }
+  button:active { transform: scale(.98); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  button.danger { background: #3a1d1d; border-color: #5a2b2b; color: #ffb3b3; }
+  button:disabled { opacity: .45; cursor: default; }
+  .status { font-size: 13px; line-height: 1.6; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#666; margin-right:6px; vertical-align:1px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--danger); }
+  #log { white-space: pre-wrap; word-break: break-word; background: #0b0d11; border: 1px solid var(--line); border-radius: 10px; padding: 10px; height: 220px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.55; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .vol { display:flex; align-items:center; gap:10px; }
+  .vol input[type=range] { flex:1; padding:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Remote PC</h1>
+  <p class="sub">Chrome OS / スマホ → 自宅メインPC（低遅延操作 + システム音声）</p>
+
+  <section class="card">
+    <label for="token">GitHub Token (Fine-grained PAT / Gist 読み書き)</label>
+    <input id="token" type="password" autocomplete="off" placeholder="ghp_... / github_pat_...">
+    <label for="gist">Gist ID</label>
+    <input id="gist" type="text" autocomplete="off" placeholder="Gist URL 末尾の ID">
+    <div class="row" style="margin-top:12px">
+      <button id="saveBtn" type="button">保存</button>
+      <button id="connectBtn" type="button" class="primary">接続</button>
+      <button id="disconnectBtn" type="button" disabled>切断</button>
+    </div>
+    <p class="hint">Token・Gist ID はこの端末の localStorage にだけ保存し、コードには書きません。Gist は Secret にしてください。</p>
+  </section>
+
+  <section class="card status">
+    <div><span id="dotWs" class="dot"></span>操作 (/ws): <span id="stWs">未接続</span></div>
+    <div><span id="dotAudio" class="dot"></span>音声 (/audio): <span id="stAudio">未接続</span></div>
+    <div>トンネル: <span id="stUrl">—</span></div>
+    <div>遅延 (音声バッファ): <span id="stLag">—</span></div>
+  </section>
+
+  <section class="card">
+    <div class="vol">
+      <span>音量</span>
+      <input id="vol" type="range" min="0" max="100" value="80">
+      <span id="volVal">80%</span>
+      <button id="muteBtn" type="button" style="flex:0 0 auto; min-width:70px;">ミュート</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="statusBtn" type="button" disabled>status</button>
+      <button id="rebootBtn" type="button" class="danger" disabled>reboot</button>
+      <button id="shutdownBtn" type="button" class="danger" disabled>shutdown</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong>ログ</strong><button id="clearBtn" type="button" style="flex:0 0 auto;min-width:60px;padding:6px 8px;font-size:13px">消去</button>
+    </div>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SAMPLE_RATE = 24000;
+const MAX_LAG_SEC = 0.5;   // これ以上溜まったら遅延リセット
+const MIN_AHEAD_SEC = 0.05;
+
+let ws = null, audioWs = null;
+let audioCtx = null, gainNode = null;
+let nextPlayTime = 0, muted = false;
+let reconnectTimer = null;
+
+const logEl = $("log");
+function log(msg) {
+  const t = new Date().toLocaleTimeString("ja-JP", { hour12: false });
+  logEl.textContent += `[${t}] ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function setDot(el, st, ok) {
+  el.className = "dot" + (ok === true ? " ok" : ok === false ? " bad" : "");
+  st.textContent = st.textContent; // no-op keep
+}
+
+// --- 設定の保存 / 復元 ---
+$("token").value = localStorage.getItem("gh_token") || "";
+$("gist").value = localStorage.getItem("gist_id") || "";
+$("saveBtn").onclick = () => {
+  localStorage.setItem("gh_token", $("token").value.trim());
+  localStorage.setItem("gist_id", $("gist").value.trim());
+  log("設定を保存しました。");
+};
+$("clearBtn").onclick = () => { logEl.textContent = ""; };
+$("vol").oninput = e => {
+  $("volVal").textContent = e.target.value + "%";
+  if (gainNode) gainNode.gain.value = e.target.value / 100;
+};
+$("muteBtn").onclick = () => {
+  muted = !muted;
+  if (gainNode) gainNode.gain.value = muted ? 0 : $("vol").value / 100;
+  $("muteBtn").textContent = muted ? "解除" : "ミュート";
+};
+
+// --- 音声: Web Audio API で PCM をスケジュール再生 ---
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SAMPLE_RATE });
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = $("vol").value / 100;
+    gainNode.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  nextPlayTime = 0;
+}
+function playPcm(arrayBuffer) {
+  if (!audioCtx) return;
+  const int16 = new Int16Array(arrayBuffer);
+  if (!int16.length) return;
+  const buf = audioCtx.createBuffer(1, int16.length, SAMPLE_RATE);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < int16.length; i++) ch[i] = int16[i] / 32768;
+  const now = audioCtx.currentTime;
+  // 溜まりすぎ / 遅れすぎたらリセットして遅延の蓄積を防ぐ
+  if (nextPlayTime < now + MIN_AHEAD_SEC || nextPlayTime - now > MAX_LAG_SEC) {
+    if (nextPlayTime && nextPlayTime - now > MAX_LAG_SEC) log("音声遅延をリセットしました。");
+    nextPlayTime = now + MIN_AHEAD_SEC;
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(gainNode);
+  src.start(nextPlayTime);
+  nextPlayTime += buf.duration;
+  $("stLag").textContent = Math.max(0, nextPlayTime - audioCtx.currentTime).toFixed(2) + "s";
+}
+
+// --- 接続 ---
+async function fetchTunnelUrl() {
+  const token = $("token").value.trim();
+  const gistId = $("gist").value.trim();
+  if (!token || !gistId) throw new Error("Token と Gist ID を入力してください。");
+  const r = await fetch(`https://api.github.com/gists/${gistId}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }
+  });
+  if (!r.ok) throw new Error(`Gist 取得失敗: ${r.status}`);
+  const data = await r.json();
+  const content = data.files && data.files["tunnel.json"] && data.files["tunnel.json"].content;
+  if (!content) throw new Error("tunnel.json が Gist にありません。");
+  const url = JSON.parse(content).url;
+  if (!url) throw new Error("tunnel.json に url がありません。");
+  return url.replace(/\/$/, "");
+}
+function wsUrl(base, path) { return base.replace(/^http/, "ws") + path; }
+
+function connectWs(base) {
+  ws = new WebSocket(wsUrl(base, "/ws"));
+  ws.onopen = () => {
+    $("stWs").textContent = "接続中"; $("dotWs").className = "dot ok";
+    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = false;
+    log("操作用 WebSocket に接続しました。");
+  };
+  ws.onmessage = e => {
+    let msg; try { msg = JSON.parse(e.data); } catch { log(e.data); return; }
+    if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
+    if (msg.type === "result") log(`[${msg.cmd}] ${msg.ok ? "OK" : "NG"}\n${msg.message}`);
+    else if (msg.type === "error") log("エラー: " + msg.message);
+  };
+  ws.onclose = () => {
+    $("stWs").textContent = "切断"; $("dotWs").className = "dot bad";
+    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = true;
+    log("操作用 WebSocket が切れました。");
+  };
+  ws.onerror = () => log("操作用 WebSocket エラー。");
+}
+function connectAudio(base) {
+  ensureAudio();
+  audioWs = new WebSocket(wsUrl(base, "/audio"));
+  audioWs.binaryType = "arraybuffer";
+  audioWs.onopen = () => {
+    $("stAudio").textContent = "接続中"; $("dotAudio").className = "dot ok";
+    log("音声用 WebSocket に接続しました。");
+  };
+  audioWs.onmessage = e => {
+    if (typeof e.data === "string") {
+      let msg; try { msg = JSON.parse(e.data); } catch { return; }
+      if (msg.type === "ping") { audioWs.send(JSON.stringify({ type: "pong" })); return; }
+      if (msg.type === "error") log("音声エラー: " + msg.message);
+      return;
+    }
+    playPcm(e.data);
+  };
+  audioWs.onclose = () => {
+    $("stAudio").textContent = "切断"; $("dotAudio").className = "dot bad";
+    log("音声用 WebSocket が切れました。");
+  };
+  audioWs.onerror = () => log("音声用 WebSocket エラー。");
+}
+
+$("connectBtn").onclick = async () => {
+  $("saveBtn").click();
+  $("connectBtn").disabled = true;
+  try {
+    const url = await fetchTunnelUrl();
+    $("stUrl").textContent = url;
+    log("トンネルURL: " + url);
+    disconnect(false);
+    connectWs(url);
+    connectAudio(url);
+    $("disconnectBtn").disabled = false;
+  } catch (e) {
+    log("接続失敗: " + e.message);
+    $("connectBtn").disabled = false;
+  }
+};
+function disconnect(logIt = true) {
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  if (audioWs) { try { audioWs.close(); } catch {} audioWs = null; }
+  if (logIt) log("切断しました。");
+  $("connectBtn").disabled = false;
+  $("disconnectBtn").disabled = true;
+}
+$("disconnectBtn").onclick = () => disconnect();
+
+function sendCmd(cmd) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) { log("未接続です。"); return; }
+  ws.send(JSON.stringify({ cmd }));
+  log("送信: " + cmd);
+}
+$("statusBtn").onclick = () => sendCmd("status");
+$("rebootBtn").onclick = () => { if (confirm("本当に再起動しますか？")) sendCmd("reboot"); };
+$("shutdownBtn").onclick = () => { if (confirm("本当にシャットダウンしますか？")) sendCmd("shutdown"); };
+</script>
+</body>
+</html>
