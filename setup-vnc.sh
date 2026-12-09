@@ -45,9 +45,9 @@ echo "== 4. 起動スクリプトを作る =="
 cat > ~/start-vnc.sh <<'EOS'
 #!/usr/bin/env bash
 # VNC :1 + websockify 6080 を起動する。既に動いていればそのまま。
-set -e
-if ! pgrep -f "Xtigervnc :1" >/dev/null; then
-  vncserver :1 -geometry 1280x720 -depth 24 -localhost
+# vncserver が「already running」で失敗しても、websockify まで進むこと (set -e を使わない)。
+if ! pgrep -f "Xvnc :1" >/dev/null && ! pgrep -f "Xtigervnc :1" >/dev/null; then
+  vncserver :1 -geometry 1280x720 -depth 24 -localhost || echo "VNC :1 は既に動いています (ロックが残っている場合は vncserver -kill :1 で消してください)"
 else
   echo "VNC :1 は既に動いています"
 fi
