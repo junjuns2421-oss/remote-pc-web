@@ -650,7 +650,10 @@ async def ws_endpoint(ws: WebSocket):
     async def screenshot_stream():
         # サーバープッシュ: キャッシュの最新フレームを送り続ける。
         # 要求→応答の往復 (RTT 250ms) を待たないので、fps は RTT に縛られない。
+        # 念のため: キャッシュが1秒以上更新されなければ (ワーカーの
+        # クライアント数カウントがずれて止まっていた場合など) 直接1枚取る。
         last_ts = 0.0
+        last_send = time.time()
         try:
             while True:
                 ensure_screen_worker()
@@ -658,10 +661,19 @@ async def ws_endpoint(ws: WebSocket):
                     data, ts = _screen_cache["data"], _screen_cache["ts"]
                 if data and ts > last_ts:
                     last_ts = ts
+                    last_send = time.time()
                     try:
                         await ws.send_bytes(data)
                     except Exception:
                         break
+                elif time.time() - last_send > 1.0:
+                    data2, _err, _ms = await asyncio.to_thread(_capture_once)
+                    if data2:
+                        last_send = time.time()
+                        try:
+                            await ws.send_bytes(data2)
+                        except Exception:
+                            break
                 await asyncio.sleep(stream_interval)
         except asyncio.CancelledError:
             pass
