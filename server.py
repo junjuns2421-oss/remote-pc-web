@@ -248,6 +248,69 @@ def do_shutdown() -> str:
     return _run_detached(["sudo", "-n", "shutdown", "-h", "now"])
 
 
+# --- 仮想ブラウザ (noVNC / TigerVNC :1) ---
+# setup-vnc.sh で XFCE + TigerVNC + noVNC + Chrome を入れたあと使う。
+# VNC自体は ~/start-vnc.sh が起動する。ここからは Pages のボタンで起動/停止できる。
+def _vnc_running() -> tuple[bool, bool]:
+    def _pgrep(pat: str) -> bool:
+        try:
+            return subprocess.run(["pgrep", "-f", pat], capture_output=True, timeout=5).returncode == 0
+        except Exception:
+            return False
+    return _pgrep(r"Xtigervnc :1"), _pgrep(r"websockify.*6080")
+
+
+def do_vnc_status() -> str:
+    vnc, wsock = _vnc_running()
+    return f"VNC :1 (5901): {'起動中' if vnc else '停止中'}\nwebsockify (6080): {'起動中' if wsock else '停止中'}"
+
+
+def do_vnc_start() -> str:
+    if platform.system() == "Windows":
+        return "VNC は Ubuntu 用です。Windows では使えません。"
+    home = os.path.expanduser("~")
+    script = os.path.join(home, "start-vnc.sh")
+    if not os.path.exists(script):
+        return "start-vnc.sh がありません。先に bash setup-vnc.sh を実行してください。"
+    out = subprocess.run(["bash", script], capture_output=True, text=True, timeout=30)
+    return (out.stdout + out.stderr).strip() or "VNC を起動しました"
+
+
+def do_vnc_stop() -> str:
+    if platform.system() == "Windows":
+        return "VNC は Ubuntu 用です。Windows では使えません。"
+    home = os.path.expanduser("~")
+    script = os.path.join(home, "stop-vnc.sh")
+    if os.path.exists(script):
+        out = subprocess.run(["bash", script], capture_output=True, text=True, timeout=30)
+        return (out.stdout + out.stderr).strip() or "VNC を止めました"
+    subprocess.run(["vncserver", "-kill", ":1"], capture_output=True, timeout=10)
+    subprocess.run(["pkill", "-f", "websockify.*6080"], capture_output=True, timeout=10)
+    return "VNC を止めました"
+
+
+def do_chrome_start() -> str:
+    """仮想デスクトップ :1 で Chrome を開く。音は既定シンクに出るので /audio で聴ける。"""
+    if platform.system() == "Windows":
+        return "仮想ブラウザは Ubuntu 用です。Windows では使えません。"
+    vnc, _ = _vnc_running()
+    if not vnc:
+        return "VNC :1 が動いていません。先に vnc_start を実行してください。"
+    home = os.path.expanduser("~")
+    env = dict(os.environ, DISPLAY=":1",
+               XAUTHORITY=os.path.join(home, ".Xauthority"))
+    try:
+        subprocess.Popen(
+            ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             f"--user-data-dir={home}/.chrome-profile"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        return "google-chrome-stable が見つかりません。bash setup-vnc.sh を実行してください。"
+    return "仮想デスクトップ :1 で Chrome を開きました。noVNC の画面で確認してください。"
+
+
 # --- ここにコマンドを追加するだけで /ws と /api/cmd から呼べるようになる ---
 # 値: 引数なしで str を返す関数。シェル1行なら lambda: subprocess.check_output(...)
 # 例) "lmstudio_start": lambda: subprocess.check_output(
@@ -256,6 +319,10 @@ COMMANDS: dict[str, callable] = {
     "status": get_status_text,
     "reboot": do_reboot,
     "shutdown": do_shutdown,
+    "vnc_start": do_vnc_start,
+    "vnc_stop": do_vnc_stop,
+    "vnc_status": do_vnc_status,
+    "chrome_start": do_chrome_start,
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }

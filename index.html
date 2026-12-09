@@ -67,6 +67,12 @@
       <button id="rebootBtn" type="button" class="danger" disabled>reboot</button>
       <button id="shutdownBtn" type="button" class="danger" disabled>shutdown</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button id="vncStartBtn" type="button" disabled>仮想ブラウザ起動</button>
+      <button id="vncOpenBtn" type="button" disabled>仮想ブラウザを開く</button>
+      <button id="chromeBtn" type="button" disabled>Chromeを開く</button>
+    </div>
+    <p class="hint">仮想ブラウザは noVNC (XFCE + TigerVNC + Chrome)。起動はメインPCの setup-vnc.sh が前提。開く先は https://&lt;tailnetホスト&gt;:8443/vnc.html で、VNCパスワードを入力します。</p>
   </section>
 
   <section class="card">
@@ -188,7 +194,7 @@ function switchToHttp(reason) {
   log("WebSocketが使えないため HTTPモードに切り替えます。(" + reason + ")");
   $("stWs").textContent = "HTTPモード"; $("dotWs").className = "dot ok";
   $("stAudio").textContent = "HTTPモード"; $("dotAudio").className = "dot ok";
-  $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = false;
+  $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = false;
   startHttpAudio();
 }
 async function startHttpAudio() {
@@ -213,7 +219,7 @@ function connectWs(base) {
   ws.onopen = () => {
     wsOpened = true;
     $("stWs").textContent = "接続中"; $("dotWs").className = "dot ok";
-    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = false;
+    $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = false;
     log("操作用 WebSocket に接続しました。");
   };
   ws.onmessage = e => {
@@ -225,7 +231,7 @@ function connectWs(base) {
   ws.onclose = () => {
     $("stWs").textContent = "切断"; $("dotWs").className = "dot bad";
     if (mode === "ws" && !wsOpened) switchToHttp("操作用 WebSocket が開けませんでした");
-    else if (mode === "ws") { $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = true; }
+    else if (mode === "ws") { $("statusBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = true; }
     log("操作用 WebSocket が切れました。");
   };
   ws.onerror = () => log("操作用 WebSocket エラー。");
@@ -311,6 +317,15 @@ async function sendCmd(cmd) {
   log("送信: " + cmd);
 }
 $("statusBtn").onclick = () => sendCmd("status");
+$("vncStartBtn").onclick = () => sendCmd("vnc_start");
+$("chromeBtn").onclick = () => sendCmd("chrome_start");
+$("vncOpenBtn").onclick = () => {
+  if (!baseUrl) { log("未接続です。"); return; }
+  try {
+    const u = new URL(baseUrl);
+    window.open(`https://${u.hostname}:8443/vnc.html?autoconnect=true&resize=scale`, "_blank");
+  } catch (e) { log("仮想ブラウザURLを作れませんでした: " + e.message); }
+};
 $("rebootBtn").onclick = () => { if (confirm("本当に再起動しますか？")) sendCmd("reboot"); };
 $("shutdownBtn").onclick = () => { if (confirm("本当にシャットダウンしますか？")) sendCmd("shutdown"); };
 </script>

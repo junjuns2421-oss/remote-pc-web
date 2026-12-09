@@ -302,6 +302,54 @@ grep -E "tunnel|gist" server.log | tail -20
      この固定URL1つだけを許可申請する (`docs/ifilter-request.md` の
      URLを ts.net のものに置き換える)。
 
+## 仮想ブラウザ (noVNC) — 画面を見ながらブラウザを操作する
+
+Chrome OS からメインPCの仮想デスクトップ (XFCE) の画面を見て、
+その中の Chrome をマウス・キーボードで操作する。完全無料。
+
+仕組みは次の通り。noVNC はブラウザで動く VNC クライアントで、
+`ブラウザ --WebSocket--> websockify (6080) --TCP--> TigerVNC (5901) --X--> XFCE --> Chrome`
+という流れになる。
+
+### 手順 (メインPCで1回だけ)
+
+```bash
+cd ~/remote-pc-web
+git pull
+bash setup-vnc.sh
+```
+
+- XFCE + TigerVNC + noVNC + Google Chrome を入れる。
+  Ubuntu 24.04 の snap 版 Chromium は VNC の X サーバーにアクセスできないため、
+  Google Chrome の .deb を使う。
+- VNCパスワード (6〜8文字) を聞かれたら設定する。noVNC で接続するときに入力する。
+- スクリプトが VNC :1 (1280x720) と websockify (6080) を起動する。
+
+次に Funnel の 8443番を公開する (メインの 8000番とは別ポート)。
+
+```bash
+sudo tailscale funnel --bg --https=8443 6080
+tailscale funnel status
+```
+
+### 使い方 (Chrome OSから)
+
+1. Pages で接続し、「仮想ブラウザ起動」を押す (VNC が止まっていた場合の起動用)。
+2. 「Chromeを開く」を押す (仮想デスクトップ :1 で Chrome が開く)。
+3. 「仮想ブラウザを開く」を押す。新しいタブで
+   `https://<tailnetホスト>:8443/vnc.html` が開くので、VNCパスワードを入力する。
+   例: `https://suzuki-istdei-s2a6-1.tail917e60.ts.net:8443/vnc.html`
+4. 仮想デスクトップの Chrome を操作する。音は既定シンクに出るので、
+   Pages の音声 (/audio) で聴けるはず。
+
+注意:
+- 8443番が i-FILTER で弾かれる場合は、同じホストの 443番に
+  `--set-path` で載せる方法もあるが、noVNC の WebSocket パスが変わるため
+  まずは 8443番で試すこと。
+- VNCパスワードだけでは強い認証にならない。Funnel の URL は他人と共有しないこと。
+- 仮想デスクトップはメインPCの実際の画面 (:0) とは別 (:1) なので、
+  メインPCの画面を直接見るわけではない。
+
 ## トラブルシューティング
 
 | 症状 | 確認すること |
