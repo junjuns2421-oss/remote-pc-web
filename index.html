@@ -87,7 +87,7 @@ const MIN_AHEAD_SEC = 0.05;
 let ws = null, audioWs = null;
 let audioCtx = null, gainNode = null;
 let nextPlayTime = 0, muted = false;
-let reconnectTimer = null;
+let reconnectTimer = null, audioReconnectTimer = null;
 // mode: "ws" (通常) / "http" (WebSocketがブロックされる環境用フォールバック)
 let mode = "ws", baseUrl = "", httpFailed = false, audioAbort = null;
 let pcmLeftover = new Uint8Array(0);
@@ -252,6 +252,11 @@ function connectAudio(base) {
   audioWs.onclose = () => {
     $("stAudio").textContent = "切断"; $("dotAudio").className = "dot bad";
     if (mode === "ws" && !audioOpened) switchToHttp("音声用 WebSocket が開けませんでした");
+    else if (mode === "ws" && audioOpened && baseUrl) {
+      log("音声用 WebSocket が切れました。2秒後に再接続します。");
+      clearTimeout(audioReconnectTimer);
+      audioReconnectTimer = setTimeout(() => { if (mode === "ws" && baseUrl) connectAudio(baseUrl); }, 2000);
+    }
     log("音声用 WebSocket が切れました。");
   };
   audioWs.onerror = () => log("音声用 WebSocket エラー。");
@@ -277,6 +282,7 @@ $("connectBtn").onclick = async () => {
   }
 };
 function disconnect(logIt = true) {
+  clearTimeout(audioReconnectTimer);
   if (audioAbort) { try { audioAbort.abort(); } catch {} audioAbort = null; }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   if (audioWs) { try { audioWs.close(); } catch {} audioWs = null; }

@@ -426,15 +426,18 @@ async def audio_endpoint(ws: WebSocket):
     send_lock = asyncio.Lock()
     stop = asyncio.Event()
 
-    async def heartbeat():
-        # 音声が流れていれば実質キープアライブになるが、無音時も切断防止のため ping を送る
+    async def drain():
+        # クライアントからの pong 等を読み捨てる。読まないと受信キューに溜まり、
+        # 切断を検知できない。テキスト ping は送らない (PCM 自体がキープアライブ)。
         try:
             while not stop.is_set():
-                await asyncio.sleep(HEARTBEAT_SEC)
-                async with send_lock:
-                    await ws.send_text(json.dumps({"type": "ping", "ts": time.time()}))
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
         except Exception:
             pass
+        finally:
+            stop.set()
 
     async def log_stderr():
         assert proc.stderr is not None
@@ -444,13 +447,14 @@ async def audio_endpoint(ws: WebSocket):
                 break
             print(f"[ffmpeg] {line.decode(errors='ignore').rstrip()}", flush=True)
 
-    hb = asyncio.create_task(heartbeat())
+    drain_task = asyncio.create_task(drain())
     log_task = asyncio.create_task(log_stderr())
     try:
         assert proc.stdout is not None
-        while True:
+        while not stop.is_set():
             data = await proc.stdout.read(CHUNK_BYTES)
             if not data:
+                print(f"[/audio] ffmpeg 出力が終わりました (returncode={proc.returncode})", flush=True)
                 break
             async with send_lock:
                 await ws.send_bytes(data)
@@ -460,7 +464,7 @@ async def audio_endpoint(ws: WebSocket):
         print(f"[/audio] エラー: {e}", flush=True)
     finally:
         stop.set()
-        hb.cancel()
+        drain_task.cancel()
         log_task.cancel()
         if proc.returncode is None:
             proc.terminate()
