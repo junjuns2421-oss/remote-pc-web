@@ -279,6 +279,7 @@ def do_vnc_start() -> str:
     if not os.path.exists(script):
         return "start-vnc.sh がありません。先に bash setup-vnc.sh を実行してください。"
     out = subprocess.run(["bash", script], capture_output=True, text=True, timeout=30)
+    subprocess.run(["pkill", "-f", "vncconfig"], capture_output=True, timeout=5)
     return (out.stdout + out.stderr).strip() or "VNC を起動しました"
 
 

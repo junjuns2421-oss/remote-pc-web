@@ -49,6 +49,9 @@ cat > ~/start-vnc.sh <<'EOS'
 if ! pgrep -f "Xvnc :2" >/dev/null && ! pgrep -f "Xtigervnc :2" >/dev/null; then
   rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
   vncserver :2 -geometry 1280x720 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
+  sleep 1
+  # vncconfig のクリップボード設定ダイアログがデスクトップ左上に出るので消す
+  pkill -f vncconfig || true
 else
   echo "VNC :2 は既に動いています"
 fi
