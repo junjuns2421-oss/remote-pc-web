@@ -369,12 +369,13 @@ def _capture_mss() -> tuple[bytes | None, str, float]:
                 img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
                 # 高fps要求時は解像度を下げて取得を速くする (1280x720のJPEGは30msかかるため60fpsは無理)
                 _hi = _screen_cache.get("hi_fps", False)
-                _tw, _th = (960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT)
+                _light = _screen_cache.get("light", False)
+                _tw, _th = (640, 360) if _light else ((960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT))
                 if img.size != (_tw, _th):
                     img = img.resize((_tw, _th))
                 import io as _io
                 buf = _io.BytesIO()
-                img.save(buf, "JPEG", quality=40)
+                img.save(buf, "JPEG", quality=30 if _screen_cache.get("light", False) else 40)
                 return buf.getvalue(), "", (time.monotonic() - started) * 1000
         finally:
             if old_display is None:
@@ -854,6 +855,7 @@ async def ws_endpoint(ws: WebSocket):
                     stream_interval = 0.1
                 with _screen_lock:
                     _screen_cache["hi_fps"] = stream_interval < 0.05
+                    _screen_cache["light"] = bool(msg.get("light", False))
                 if stream_task is None or stream_task.done():
                     _screen_clients += 1
                     stream_task = asyncio.create_task(screenshot_stream())

@@ -99,6 +99,7 @@
       <button id="screenFullBtn" type="button">全画面</button>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenPowerSave" type="checkbox" style="width:auto"> 省電力 (1fps)</label>
+      <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenLight" type="checkbox" style="width:auto"> 軽量 (640x360)</label>
       <select id="screenFps" style="flex:0 0 auto;width:auto;padding:8px 10px;font-size:14px">
         <option value="1000">1fps</option>
         <option value="330">3fps</option>
@@ -273,7 +274,7 @@ function screenStreamIntervalSec() {
   return Math.max(0.016, screenIntervalMs / 1000);
 }
 function startScreenStream() {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_start", interval: screenStreamIntervalSec() }));
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_start", interval: screenStreamIntervalSec(), light: $("screenLight") && $("screenLight").checked }));
 }
 function stopScreenStream() {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_stop" }));
@@ -377,6 +378,7 @@ function setupScreen() {
 setupScreen();
 $("screenFps").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
 $("screenAuto").onchange = () => { if ($("screenAuto").checked) startScreenStream(); else stopScreenStream(); };
+$("screenLight").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
 $("screenPowerSave").onchange = () => {
   const sel = $("screenFps");
   if ($("screenPowerSave").checked) { sel.value = "1000"; }
