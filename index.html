@@ -101,6 +101,7 @@
     <div class="row" style="margin-top:8px">
       <button id="screenStartBtn" type="button" disabled>ブラウザ起動</button>
       <button id="screenRefreshBtn" type="button" disabled>画面更新</button>
+      <button id="chromeCloseBtn" type="button" disabled>Chromeを閉じる</button>
       <button id="screenFullBtn" type="button">全画面</button>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenPowerSave" type="checkbox" style="width:auto"> 省電力 (1fps)</label>
@@ -245,7 +246,7 @@ function switchToHttp(reason) {
   log("WebSocketが使えないため HTTPモードに切り替えます。(" + reason + ")");
   $("stWs").textContent = "HTTPモード"; $("dotWs").className = "dot ok";
   $("stAudio").textContent = "HTTPモード"; $("dotAudio").className = "dot ok";
-  $("statusBtn").disabled = $("screenOffBtn").disabled = $("screenOnBtn").disabled = $("displayFixBtn").disabled = $("displayDiagBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = $("pasteBtn").disabled = $("screenDiagBtn").disabled = false; scheduleScreenshot();
+  $("statusBtn").disabled = $("screenOffBtn").disabled = $("screenOnBtn").disabled = $("displayFixBtn").disabled = $("displayDiagBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = $("pasteBtn").disabled = $("screenDiagBtn").disabled = $("chromeCloseBtn").disabled = false; scheduleScreenshot();
   startHttpAudio();
 }
 async function startHttpAudio() {
@@ -428,7 +429,7 @@ function connectWs(base) {
   ws.onopen = () => {
     wsOpened = true;
     $("stWs").textContent = "接続中"; $("dotWs").className = "dot ok";
-    $("statusBtn").disabled = $("screenOffBtn").disabled = $("screenOnBtn").disabled = $("displayFixBtn").disabled = $("displayDiagBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = $("pasteBtn").disabled = $("screenDiagBtn").disabled = false; scheduleScreenshot();
+    $("statusBtn").disabled = $("screenOffBtn").disabled = $("screenOnBtn").disabled = $("displayFixBtn").disabled = $("displayDiagBtn").disabled = $("rebootBtn").disabled = $("shutdownBtn").disabled = $("vncStartBtn").disabled = $("vncOpenBtn").disabled = $("chromeBtn").disabled = $("openUrlBtn").disabled = $("screenStartBtn").disabled = $("screenRefreshBtn").disabled = $("pasteBtn").disabled = $("screenDiagBtn").disabled = $("chromeCloseBtn").disabled = false; scheduleScreenshot();
     log("操作用 WebSocket に接続しました。");
   };
   ws.onmessage = e => {
@@ -537,6 +538,7 @@ $("displayFixBtn").onclick = () => { if (confirm("画面復旧を実行します
 $("displayDiagBtn").onclick = () => sendCmd("display_diag");
 $("vncStartBtn").onclick = () => sendCmd("vnc_start");
 $("chromeBtn").onclick = () => sendCmd("chrome_start");
+$("chromeCloseBtn").onclick = () => sendCmd("chrome_close");
 $("vncOpenBtn").onclick = () => {
   if (!baseUrl) { log("未接続です。"); return; }
   try {

@@ -297,6 +297,20 @@ def do_vnc_stop() -> str:
     return "VNC を止めました"
 
 
+def do_chrome_close() -> str:
+    """仮想ブラウザ用プロファイルの Chrome だけ閉じる (キオスク解除用)。
+    キオスクは F11 やマウスを上に持って行っても抜けられないため、
+    Pages のボタン1つで確実に閉じられる逃げ道として使う。
+    本物のデスクトップの Chrome は別プロファイルなので閉じない。"""
+    if platform.system() == "Windows":
+        return "仮想ブラウザは Ubuntu 用です。Windows では使えません。"
+    subprocess.run(["pkill", "-f", "chrome-profile-vnc"], capture_output=True, timeout=5)
+    time.sleep(0.5)
+    running = subprocess.run(["pgrep", "-f", "chrome-profile-vnc"],
+                             capture_output=True, timeout=5).returncode == 0
+    return "Chrome を閉じました。デスクトップに戻ります。" if not running else "Chrome がまだ動いています。もう一度押してください。"
+
+
 def do_chrome_start() -> str:
     """仮想デスクトップ :2 で Chrome を開く。音は既定シンクに出るので /audio で聴ける。"""
     if platform.system() == "Windows":
@@ -725,6 +739,7 @@ COMMANDS: dict[str, callable] = {
     "vnc_stop": do_vnc_stop,
     "vnc_status": do_vnc_status,
     "chrome_start": do_chrome_start,
+    "chrome_close": do_chrome_close,
     "screen_off": do_screen_off,
     "screen_on": do_screen_on,
     "display_fix": do_display_fix,
