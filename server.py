@@ -367,8 +367,11 @@ def _capture_mss() -> tuple[bytes | None, str, float]:
                 mon = sct.monitors[1]  # :2 の画面全体
                 shot = sct.grab(mon)
                 img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                if img.size != (SCREEN_WIDTH, SCREEN_HEIGHT):
-                    img = img.resize((SCREEN_WIDTH, SCREEN_HEIGHT))
+                # 高fps要求時は解像度を下げて取得を速くする (1280x720のJPEGは30msかかるため60fpsは無理)
+                _hi = _screen_cache.get("hi_fps", False)
+                _tw, _th = (960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT)
+                if img.size != (_tw, _th):
+                    img = img.resize((_tw, _th))
                 import io as _io
                 buf = _io.BytesIO()
                 img.save(buf, "JPEG", quality=40)
@@ -441,7 +444,7 @@ def _screen_worker():
                 _screen_cache["error"] = err
                 _screen_cache["capture_ms"] = ms
         # 取得が速ければすぐ次へ、遅ければ少し休む。CPUに余裕がある前提で待たない。
-        time.sleep(0.02)
+        time.sleep(0.005)
 
 
 def ensure_screen_worker():
@@ -846,9 +849,11 @@ async def ws_endpoint(ws: WebSocket):
             # --- 埋め込み仮想ブラウザ ---
             if msg.get("type") == "screenshot_stream_start":
                 try:
-                    stream_interval = max(0.05, min(1.0, float(msg.get("interval", 0.1))))
+                    stream_interval = max(0.016, min(1.0, float(msg.get("interval", 0.1))))
                 except Exception:
                     stream_interval = 0.1
+                with _screen_lock:
+                    _screen_cache["hi_fps"] = stream_interval < 0.05
                 if stream_task is None or stream_task.done():
                     _screen_clients += 1
                     stream_task = asyncio.create_task(screenshot_stream())

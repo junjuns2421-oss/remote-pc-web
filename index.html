@@ -104,6 +104,9 @@
         <option value="330">3fps</option>
         <option value="200">5fps</option>
         <option value="100" selected>10fps</option>
+        <option value="50">20fps</option>
+        <option value="33">30fps</option>
+        <option value="16">60fps</option>
         <option value="0">最速</option>
       </select>
     </div>
@@ -267,7 +270,7 @@ let screenLastFrameTs = 0;
 function screenStreamIntervalSec() {
   const v = $("screenFps") ? parseInt($("screenFps").value, 10) : 100;
   screenIntervalMs = isNaN(v) ? 100 : v;
-  return Math.max(0.05, screenIntervalMs / 1000);
+  return Math.max(0.016, screenIntervalMs / 1000);
 }
 function startScreenStream() {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_start", interval: screenStreamIntervalSec() }));
