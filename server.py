@@ -1004,64 +1004,6 @@ async def ws_endpoint(ws: WebSocket):
 
 
 # ---------------------------------------------------------------------------
-# /video (実験・H.264): x11grab -> libx264 -> Annex B を WebSocket で流す
-# JPEG連写ではなく動画にするため、60fpsでも帯域が軽い。失敗したらJPEGモードに戻る。
-# ---------------------------------------------------------------------------
-def build_video_cmd(fps: int = 60) -> list[str]:
-    if platform.system() == "Windows":
-        raise RuntimeError("動画モードは Ubuntu 用です")
-    fps = max(15, min(60, int(fps)))
-    return [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "x11grab", "-video_size", f"{SCREEN_WIDTH}x{SCREEN_HEIGHT}",
-        "-framerate", str(fps), "-i", SCREEN_DISPLAY,
-        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-        "-pix_fmt", "yuv420p", "-g", str(fps), "-bf", "0",
-        "-f", "h264", "-",
-    ]
-
-
-@app.websocket("/video")
-async def video_endpoint(ws: WebSocket):
-    await ws.accept()
-    print("[/video] 接続", flush=True)
-    try:
-        cmd = build_video_cmd(60)
-    except Exception as e:
-        await ws.send_text(json.dumps({"type": "error", "message": str(e)}))
-        await ws.close()
-        return
-    print(f"[/video] ffmpeg 起動: {' '.join(cmd)}", flush=True)
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        env=_screen_env(),
-    )
-    try:
-        assert proc.stdout is not None
-        while True:
-            data = await proc.stdout.read(8192)
-            if not data:
-                print(f"[/video] ffmpeg 出力が終わりました (returncode={proc.returncode})", flush=True)
-                break
-            await ws.send_bytes(data)
-    except WebSocketDisconnect:
-        print("[/video] 切断", flush=True)
-    except Exception as e:
-        print(f"[/video] エラー: {e}", flush=True)
-    finally:
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                proc.kill()
-        try:
-            await ws.close()
-        except Exception:
-            pass
-
-
-# ---------------------------------------------------------------------------
 # /audio : ffmpeg でシステム音声をキャプチャして PCM で流す
 # ---------------------------------------------------------------------------
 def build_ffmpeg_cmd() -> list[str]:
