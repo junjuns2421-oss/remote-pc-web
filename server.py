@@ -11,6 +11,7 @@ Ubuntu / Windows 11 両対応 (platform.system() で判別)
 """
 import asyncio
 import base64
+import hashlib
 from contextlib import asynccontextmanager
 import json
 import os
@@ -663,7 +664,9 @@ def do_screen_diag() -> str:
         data, ts, err, ms = _screen_cache["data"], _screen_cache["ts"], _screen_cache["error"], _screen_cache["capture_ms"]
     age = _time.time() - ts if ts else -1
     send_ms = _screen_cache.get("send_ms", 0)
-    lines = [f"clients={_screen_clients} cache_age={age:.2f}s last_capture_ms={ms:.0f} last_send_ms={send_ms:.0f} error={err or '-'}"]
+    dup = _screen_cache.get("dup_skipped", 0)
+    sent = _screen_cache.get("sent_frames", 0)
+    lines = [f"clients={_screen_clients} cache_age={age:.2f}s last_capture_ms={ms:.0f} last_send_ms={send_ms:.0f} sent={sent} dup_skipped={dup} error={err or '-'}"]
     # 3回だけ実測して、取得そのものが遅いか測る
     for i in range(3):
         d, e, m = _capture_once()
@@ -799,10 +802,16 @@ async def ws_endpoint(ws: WebSocket):
     async def screenshot_stream():
         # サーバープッシュ: キャッシュの最新フレームを送り続ける。
         # 要求→応答の往復 (RTT 250ms) を待たないので、fps は RTT に縛られない。
+        # 修正 (2026-12-10): 同じ絵の重複送信をやめた。
+        # 画面が静止しているとキャプチャは毎回同じ JPEG になるのに、
+        # 送り続けると回線キューが詰まって古いフレームが遅れて届き、
+        # メーターだけ高く見えて実際の動きはカクつくため。
+        # ハッシュが前回と同じなら送らずに捨てる。新しい絵だけ送る。
         # 念のため: キャッシュが1秒以上更新されなければ (ワーカーの
         # クライアント数カウントがずれて止まっていた場合など) 直接1枚取る。
         last_ts = 0.0
         last_send = time.time()
+        last_hash = None
         try:
             while True:
                 ensure_screen_worker()
@@ -810,6 +819,13 @@ async def ws_endpoint(ws: WebSocket):
                     data, ts = _screen_cache["data"], _screen_cache["ts"]
                 if data and ts > last_ts:
                     last_ts = ts
+                    h = hashlib.md5(data).digest()
+                    if h == last_hash:
+                        with _screen_lock:
+                            _screen_cache["dup_skipped"] = _screen_cache.get("dup_skipped", 0) + 1
+                        await asyncio.sleep(stream_interval)
+                        continue
+                    last_hash = h
                     last_send = time.time()
                     _t0 = time.monotonic()
                     try:
@@ -818,9 +834,15 @@ async def ws_endpoint(ws: WebSocket):
                         break
                     with _screen_lock:
                         _screen_cache["send_ms"] = (time.monotonic() - _t0) * 1000
+                        _screen_cache["sent_frames"] = _screen_cache.get("sent_frames", 0) + 1
                 elif time.time() - last_send > 1.0:
                     data2, _err, _ms = await asyncio.to_thread(_capture_once)
                     if data2:
+                        h2 = hashlib.md5(data2).digest()
+                        if h2 == last_hash:
+                            await asyncio.sleep(stream_interval)
+                            continue
+                        last_hash = h2
                         last_send = time.time()
                         _t0 = time.monotonic()
                         try:
@@ -829,6 +851,7 @@ async def ws_endpoint(ws: WebSocket):
                             break
                         with _screen_lock:
                             _screen_cache["send_ms"] = (time.monotonic() - _t0) * 1000
+                            _screen_cache["sent_frames"] = _screen_cache.get("sent_frames", 0) + 1
                 await asyncio.sleep(stream_interval)
         except asyncio.CancelledError:
             pass
@@ -850,7 +873,10 @@ async def ws_endpoint(ws: WebSocket):
             # --- 埋め込み仮想ブラウザ ---
             if msg.get("type") == "screenshot_stream_start":
                 try:
-                    stream_interval = max(0.016, min(1.0, float(msg.get("interval", 0.1))))
+                    # キャプチャ1枚が約32msかかるため、60fps (16ms) は物理的に無理。
+                    # 16msで要求しても同じ絵の重複送信になるだけなので、33ms (30fps) で下限を切る。
+                    # これが実質の上限。メーターが60と出ても見た目が上がらない原因だった。
+                    stream_interval = max(0.033, min(1.0, float(msg.get("interval", 0.1))))
                 except Exception:
                     stream_interval = 0.1
                 with _screen_lock:

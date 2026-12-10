@@ -107,7 +107,7 @@
         <option value="100" selected>10fps</option>
         <option value="50">20fps</option>
         <option value="33">30fps</option>
-        <option value="16">60fps</option>
+        <option value="16">60fps（実質30fps上限）</option>
         <option value="0">最速</option>
       </select>
     </div>
@@ -118,7 +118,7 @@
     </div>
     </div>
     <div class="hint" id="screenHint">未接続です。接続して「ブラウザ起動」を押してください。</div>
-    <div class="hint">fps: <span id="screenFpsVal">—</span>　遅延: <span id="screenLagVal">—</span></div>
+    <div class="hint">表示fps: <span id="screenFpsVal">—</span>　遅延: <span id="screenLagVal">—</span></div>
   </section>
 
   <section class="card">
@@ -271,7 +271,8 @@ let screenLastFrameTs = 0;
 function screenStreamIntervalSec() {
   const v = $("screenFps") ? parseInt($("screenFps").value, 10) : 100;
   screenIntervalMs = isNaN(v) ? 100 : v;
-  return Math.max(0.016, screenIntervalMs / 1000);
+  // キャプチャ1枚が約32msなので、60fps (16ms) は実質30fpsが上限。16msのまま送っても重複になるだけ。
+  return Math.max(0.033, screenIntervalMs / 1000);
 }
 function startScreenStream() {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "screenshot_stream_start", interval: screenStreamIntervalSec(), light: $("screenLight") && $("screenLight").checked }));
@@ -290,17 +291,29 @@ let rttMs = 0, rttLast = 0;
 setInterval(() => {
   if (ws && ws.readyState === WebSocket.OPEN) { rttLast = performance.now(); ws.send(JSON.stringify({ type: "ping" })); }
 }, 2000);
+let imgLoading = false, screenDropped = 0;
 function onScreenshotBlob(blob) {
+  // メーターは「届いた数」ではなく「実際に描画された数」だけ数える。
+  // 従来は届くたびに数えていたため、同じ絵の重複やデコード待ちの分まで
+  // fpsに加算され、メーターだけ高く見えて見た目が低いというズレが出ていた。
+  // 前のフレームがまだデコード中なら新しいのは捨てる。溜めても見た目は上がらない。
+  if (imgLoading) { screenDropped++; return; }
+  imgLoading = true;
   const now = performance.now();
-  screenFrames++;
   if (screenLastFrameTs) screenLagMs = now - screenLastFrameTs;
   screenLastFrameTs = now;
   const lagEl = $("screenLagVal"); if (lagEl) lagEl.textContent = Math.round(screenLagMs) + " ms";
   const url = URL.createObjectURL(blob);
   const img = $("screenImg");
-  img.src = url;
-  if (screenLastObjUrl) URL.revokeObjectURL(screenLastObjUrl);
+  const prevUrl = screenLastObjUrl;
   screenLastObjUrl = url;
+  img.onload = () => {
+    screenFrames++; // 描画できたときだけ数える
+    imgLoading = false;
+    if (prevUrl) URL.revokeObjectURL(prevUrl);
+  };
+  img.onerror = () => { imgLoading = false; if (prevUrl) URL.revokeObjectURL(prevUrl); };
+  img.src = url;
   $("screenHint").textContent = "画面を表示中（自動更新）";
 }
 function setupScreen() {
