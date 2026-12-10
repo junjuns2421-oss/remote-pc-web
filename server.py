@@ -352,7 +352,7 @@ def _capture_once() -> tuple[bytes | None, str, float]:
     try:
         out = subprocess.run(
             ["import", "-window", "root", "-display", SCREEN_DISPLAY,
-             "-quality", "60", "-resize", "1280x720", "jpg:-"],
+             "-quality", "55", "jpg:-"],
             capture_output=True, timeout=8,
         )
         if out.returncode == 0 and out.stdout:
@@ -434,6 +434,35 @@ def _xdotool(*args: str) -> str:
         return "xdotool がありません。sudo apt install -y xdotool を実行してください。"
     except Exception as e:
         return f"xdotool エラー: {e}"
+
+
+def do_paste_text(text: str) -> str:
+    """日本語入力用: テキストを :2 のクリップボードに入れて Ctrl+V で貼り付ける。
+    xdotool type は日本語のキーシムがなく打てないため、クリップボード経由が確実。"""
+    if platform.system() == "Windows":
+        return "貼り付けは Ubuntu 用です"
+    text = (text or "")
+    if not text:
+        return "貼り付ける文字がありません"
+    env = _screen_env()
+    # xclip がなければ xsel を使う。どちらもなければ案内する。
+    clip = None
+    for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        try:
+            r = subprocess.run(cmd, input=text.encode(), capture_output=True, timeout=5, env=env)
+            if r.returncode == 0:
+                clip = cmd[0]
+                break
+        except FileNotFoundError:
+            continue
+        except Exception:
+            continue
+    if not clip:
+        return "xclip / xsel がありません。sudo apt install -y xclip を実行してください。"
+    e = _xdotool("key", "ctrl+v")
+    if e:
+        return f"クリップボードに入れました ({clip}) が、貼り付けに失敗: {e}"
+    return f"貼り付けました ({len(text)}文字)"
 
 
 def do_browser_open_url(url: str) -> str:
@@ -579,6 +608,20 @@ def do_screen_on() -> str:
     return ("画面ONを試しました (成功した方法があるか確認してください):\n" if ok else "画面ONは失敗しました。GDM再起動が必要です:\n") + "\n".join(out)
 
 
+def do_screen_diag() -> str:
+    """画面キャプチャの実測を返す。fpsが1になる原因の切り分け用。"""
+    import time as _time
+    with _screen_lock:
+        data, ts, err, ms = _screen_cache["data"], _screen_cache["ts"], _screen_cache["error"], _screen_cache["capture_ms"]
+    age = _time.time() - ts if ts else -1
+    lines = [f"clients={_screen_clients} cache_age={age:.2f}s last_capture_ms={ms:.0f} error={err or '-'}"]
+    # 3回だけ実測して、取得そのものが遅いか測る
+    for i in range(3):
+        d, e, m = _capture_once()
+        lines.append(f"capture#{i+1}: {'ok' if d else 'NG'} {m:.0f}ms {len(d) if d else 0}B {e[:80] if e else ''}")
+    return "\n".join(lines)
+
+
 def do_display_diag() -> str:
     """画面が真っ黒の原因を調べる。GDM / セッション / ディスプレイの状態を返す。"""
     if platform.system() == "Windows":
@@ -616,6 +659,7 @@ COMMANDS: dict[str, callable] = {
     "screen_on": do_screen_on,
     "display_fix": do_display_fix,
     "display_diag": do_display_diag,
+    "screen_diag": do_screen_diag,
     # "lmstudio_start": ...,
     # "lmstudio_stop": ...,
 }
@@ -863,6 +907,10 @@ async def ws_endpoint(ws: WebSocket):
                         _input_lock.release()
                 except Exception as e:
                     await ws.send_text(json.dumps({"type": "error", "message": f"スクロール失敗: {e}"}))
+                continue
+            if msg.get("type") == "paste_text":
+                out = await asyncio.to_thread(do_paste_text, str(msg.get("text", "")))
+                await ws.send_text(json.dumps({"type": "result", "cmd": "paste_text", "ok": True, "message": out}))
                 continue
             if msg.get("type") == "open_url":
                 out = await asyncio.to_thread(do_browser_open_url, str(msg.get("url", "")))
