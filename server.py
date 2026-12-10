@@ -421,10 +421,12 @@ def capture_screen() -> tuple[str | None, str]:
     return None, "画面が取れませんでした"
 
 
+_input_lock = threading.Lock()
+
 def _xdotool(*args: str) -> str:
     try:
         out = subprocess.run(["xdotool", *args], capture_output=True, text=True,
-                             timeout=5, env=_screen_env())
+                             timeout=2, env=_screen_env())
         if out.returncode != 0:
             return f"xdotool 失敗: {(out.stderr or '').strip()}"
         return ""
@@ -781,27 +783,33 @@ async def ws_endpoint(ws: WebSocket):
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
                     btn = int(msg.get("button", 1))
-                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y), "click", str(btn))
+                    e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y), "click", str(btn))
                     if e:
                         await ws.send_text(json.dumps({"type": "error", "message": e}))
                 except Exception as e:
                     await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
                 continue
             if msg.get("type") == "mousemove":
+                # 直前の移動がまだ処理中なら捨てる。古い位置を送っても遅れるだけ。
+                if not _input_lock.acquire(blocking=False):
+                    continue
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
-                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y))
+                    e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y))
+                    # 移動のタイムアウトはログにだけ残し、画面のログ欄を汚さない
                     if e:
-                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                        print(f"[input] mousemove 失敗: {e}", flush=True)
                 except Exception as e:
-                    await ws.send_text(json.dumps({"type": "error", "message": f"マウス失敗: {e}"}))
+                    print(f"[input] mousemove 失敗: {e}", flush=True)
+                finally:
+                    _input_lock.release()
                 continue
             if msg.get("type") in ("mousedown", "mouseup"):
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
                     btn = int(msg.get("button", 1))
                     act = "mousedown" if msg.get("type") == "mousedown" else "mouseup"
-                    e = await asyncio.to_thread(_xdotool, "mousemove", "--sync", str(x), str(y), act, str(btn))
+                    e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y), act, str(btn))
                     if e:
                         await ws.send_text(json.dumps({"type": "error", "message": e}))
                 except Exception as e:
@@ -843,11 +851,16 @@ async def ws_endpoint(ws: WebSocket):
                     steps = max(1, min(8, int(msg.get("steps", 1))))
                     x, y = int(msg.get("x", 640)), int(msg.get("y", 360))
                     btn = "4" if dy < 0 else "5"
-                    e = await asyncio.to_thread(
-                        _xdotool, "mousemove", "--sync", str(x), str(y),
-                        "click", "--repeat", str(steps), "--delay", "15", btn)
-                    if e:
-                        await ws.send_text(json.dumps({"type": "error", "message": e}))
+                    if not _input_lock.acquire(blocking=False):
+                        continue
+                    try:
+                        e = await asyncio.to_thread(
+                            _xdotool, "mousemove", str(x), str(y),
+                            "click", "--repeat", str(steps), "--delay", "15", btn)
+                        if e:
+                            print(f"[input] scroll 失敗: {e}", flush=True)
+                    finally:
+                        _input_lock.release()
                 except Exception as e:
                     await ws.send_text(json.dumps({"type": "error", "message": f"スクロール失敗: {e}"}))
                 continue
