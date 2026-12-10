@@ -297,24 +297,6 @@ def do_vnc_stop() -> str:
     return "VNC を止めました"
 
 
-def _chrome_kiosk_args(url: str | None = None) -> list[str]:
-    """仮想デスクトップ :2 の Chrome をキオスク (全画面) で開く引数。
-    従来の --window-size=1280,720 では XFCE のパネル・ウィンドウ枠・
-    タブバー等が残り、起動直後はデスクトップUIが見えていた。
-    --kiosk なら画面全体がブラウザになり、パネルも隠れて実質全画面になる。
-    --no-first-run / --disable-session-crashed-bubble で初回・復元バブルも出さない。
-    URLを開くときは既存のキオスク窓にタブとして開かれる。"""
-    home = os.path.expanduser("~")
-    args = ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
-            "--ozone-platform=x11", "--kiosk", "--no-first-run",
-            "--no-default-browser-check", "--disable-session-crashed-bubble",
-            "--window-position=0,0",
-            f"--user-data-dir={home}/.chrome-profile-vnc"]
-    if url:
-        args.append(url)
-    return args
-
-
 def do_chrome_start() -> str:
     """仮想デスクトップ :2 で Chrome を開く。音は既定シンクに出るので /audio で聴ける。"""
     if platform.system() == "Windows":
@@ -322,21 +304,18 @@ def do_chrome_start() -> str:
     vnc, _ = _vnc_running()
     if not vnc:
         return "VNC :2 が動いていません。先に vnc_start を実行してください。"
-    # 既に窓付きで動いている Chrome があると、同じプロファイルへの
-    # 2回目の起動はタブを開くだけでキオスクにならないため、
-    # 仮想ブラウザ用プロファイルの Chrome だけ止めてから開き直す。
-    # (本物のデスクトップの Chrome は別プロファイルなので止まらない)
-    subprocess.run(["pkill", "-f", "chrome-profile-vnc"], capture_output=True, timeout=5)
-    time.sleep(0.5)
+    home = os.path.expanduser("~")
     try:
         subprocess.Popen(
-            _chrome_kiosk_args(),
+            ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
+             f"--user-data-dir={home}/.chrome-profile-vnc"],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
     except FileNotFoundError:
         return "google-chrome-stable が見つかりません。bash setup-vnc.sh を実行してください。"
-    return "仮想デスクトップ :2 で Chrome を全画面 (キオスク) で開きました。"
+    return "仮想デスクトップ :2 で Chrome を開きました。"
 
 
 # --- 埋め込み仮想ブラウザ (スクリーンショット + xdotool) ---
@@ -568,7 +547,9 @@ def do_browser_open_url(url: str) -> str:
     home = os.path.expanduser("~")
     try:
         subprocess.Popen(
-            _chrome_kiosk_args(url),
+            ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
+             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
+             f"--user-data-dir={home}/.chrome-profile-vnc", url],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -1012,9 +993,7 @@ async def ws_endpoint(ws: WebSocket):
                 # 今はカーソル位置へ移動してから、量に応じた回数だけ1回の xdotool で送る。
                 try:
                     dy = int(msg.get("dy", 0))
-                    # フロント側で100ms分ためて最大2〜4回に絞っているが、
-                    # ここでも念のため3回で上限を切る (以前は8回)。
-                    steps = max(1, min(3, int(msg.get("steps", 1))))
+                    steps = max(1, min(8, int(msg.get("steps", 1))))
                     x, y = int(msg.get("x", 640)), int(msg.get("y", 360))
                     btn = "4" if dy < 0 else "5"
                     if not _input_lock.acquire(blocking=False):

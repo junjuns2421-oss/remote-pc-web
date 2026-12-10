@@ -115,11 +115,6 @@
         <option value="16">60fps（実質30fps上限）</option>
         <option value="0">最速</option>
       </select>
-      <select id="screenScroll" style="flex:0 0 auto;width:auto;padding:8px 10px;font-size:14px">
-        <option value="slow" selected>スクロール: ゆっくり</option>
-        <option value="normal">スクロール: ふつう</option>
-        <option value="fast">スクロール: 速い</option>
-      </select>
     </div>
     <div id="screenWrap" style="position:relative;margin-top:10px">
     <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:none;display:block;touch-action:none">
@@ -371,27 +366,11 @@ function setupScreen() {
   });
   img.addEventListener("contextmenu", e => e.preventDefault());
   // ホイールは passive:false でページスクロールを止め、位置と量を送る。
-  // 二本指スクロールが速すぎた原因: トラックパッドは1回のスワイプで
-  // 大量の wheel イベントを送るのに、1イベントごとに最大6回も
-  // xdotool click を送っていたため、1スワイプで何十行も進んでいた。
-  // 今は100ms分ためて1回にまとめ、回数も速度設定で絞る。
-  // ゆっくり: 最大2回/100ms、ふつう: 最大3回、速い: 最大4回。
-  let wheelAccum = 0, wheelTimer = null, wheelPos = { x: 640, y: 360 };
   img.addEventListener("wheel", e => {
     e.preventDefault();
-    wheelPos = pos(e);
-    wheelAccum += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
-    if (wheelTimer) return;
-    wheelTimer = setTimeout(() => {
-      wheelTimer = null;
-      const dy = wheelAccum; wheelAccum = 0;
-      if (!dy) return;
-      const mode = $("screenScroll") ? $("screenScroll").value : "slow";
-      const div = mode === "fast" ? 60 : mode === "normal" ? 120 : 240;
-      const cap = mode === "fast" ? 4 : mode === "normal" ? 3 : 2;
-      const steps = Math.max(1, Math.min(cap, Math.round(Math.abs(dy) / div) || 1));
-      send({ type: "scroll", dy: dy > 0 ? 1 : -1, steps, x: wheelPos.x, y: wheelPos.y });
-    }, 100);
+    const { x, y } = pos(e);
+    const steps = Math.max(1, Math.min(6, Math.round(Math.abs(e.deltaY) / 40) || 1));
+    send({ type: "scroll", dy: e.deltaY > 0 ? 1 : -1, steps, x, y });
   }, { passive: false });
   img.addEventListener("keydown", e => {
     e.preventDefault();
