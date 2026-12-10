@@ -97,6 +97,7 @@
       <button id="screenStartBtn" type="button" disabled>ブラウザ起動</button>
       <button id="screenRefreshBtn" type="button" disabled>画面更新</button>
       <button id="screenFullBtn" type="button">全画面</button>
+      <button id="videoModeBtn" type="button" style="flex:0 0 auto;min-width:110px;">動画モード (H.264実験)</button>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenAuto" type="checkbox" checked style="width:auto"> 自動更新</label>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenPowerSave" type="checkbox" style="width:auto"> 省電力 (1fps)</label>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)"><input id="screenLight" type="checkbox" style="width:auto"> 軽量 (640x360)</label>
@@ -117,7 +118,9 @@
       <svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 1 L1 11 L4 8.5 L6 13 L8 12 L6 7.5 L10 7.5 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>
     </div>
     </div>
+    <canvas id="videoCanvas" width="1280" height="720" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;display:none"></canvas>
     <div class="hint" id="screenHint">未接続です。接続して「ブラウザ起動」を押してください。</div>
+    <div class="hint">動画fps: <span id="videoFpsVal">—</span></div>
     <div class="hint">fps: <span id="screenFpsVal">—</span>　遅延: <span id="screenLagVal">—</span></div>
   </section>
 
@@ -376,6 +379,69 @@ function setupScreen() {
   };
 }
 setupScreen();
+// --- 動画モード (H.264実験・WebCodecs) ---
+let videoWs = null, videoDecoder = null, videoConfigured = false, videoFrames = 0, videoSpsPps = null;
+let videoBuf = new Uint8Array(0);
+function videoAnnexBUnits(data) {
+  const units = []; let start = -1;
+  for (let i = 0; i < data.length - 3; i++) {
+    const sc = (data[i] === 0 && data[i+1] === 0 && data[i+2] === 1) ? 3 : (data[i] === 0 && data[i+1] === 0 && data[i+2] === 0 && data[i+3] === 1) ? 4 : 0;
+    if (sc) { if (start >= 0) units.push(data.slice(start, i)); start = i + sc; i += sc - 1; }
+  }
+  if (start >= 0) units.push(data.slice(start));
+  return units;
+}
+function videoAvcC(sps, pps) {
+  const out = new Uint8Array(7 + sps.length + 2 + pps.length + 1);
+  out[0] = 1; out[1] = sps[1]; out[2] = sps[2]; out[3] = sps[3]; out[4] = 0xFF; out[5] = 0xE1;
+  out[6] = (sps.length >> 8) & 0xFF; out[7] = sps.length & 0xFF;
+  out.set(sps, 8);
+  let o = 8 + sps.length; out[o++] = 1; out[o++] = (pps.length >> 8) & 0xFF; out[o++] = pps.length & 0xFF;
+  out.set(pps, o);
+  return out;
+}
+setInterval(() => { const el = $("videoFpsVal"); if (el && videoWs) el.textContent = videoFrames + " fps"; videoFrames = 0; }, 1000);
+$("videoModeBtn").onclick = () => {
+  if (videoWs) { try { videoWs.close(); } catch {} videoWs = null; if (videoDecoder) { try { videoDecoder.close(); } catch {} videoDecoder = null; } $("videoCanvas").style.display = "none"; $("screenImg").style.display = "block"; $("videoModeBtn").textContent = "動画モード (H.264実験)"; log("動画モードを止めました。JPEGモードに戻ります。"); return; }
+  if (!("VideoDecoder" in window)) { log("このブラウザは WebCodecs に対応していません。動画モードは使えません。"); return; }
+  if (!baseUrl) { log("未接続です。"); return; }
+  stopScreenStream();
+  videoConfigured = false; videoSpsPps = null; videoBuf = new Uint8Array(0);
+  videoDecoder = new VideoDecoder({
+    output: frame => {
+      const c = $("videoCanvas"); const ctx = c.getContext("2d");
+      if (c.width !== frame.displayWidth) { c.width = frame.displayWidth; c.height = frame.displayHeight; }
+      ctx.drawImage(frame, 0, 0); frame.close(); videoFrames++;
+    },
+    error: e => log("動画デコードエラー: " + e.message),
+  });
+  videoWs = new WebSocket(wsUrl(baseUrl, "/video"));
+  videoWs.binaryType = "arraybuffer";
+  videoWs.onopen = () => { $("videoCanvas").style.display = "block"; $("screenImg").style.display = "none"; $("videoModeBtn").textContent = "動画モード停止"; log("動画モードに接続しました。"); };
+  videoWs.onmessage = e => {
+    const data = new Uint8Array(e.data);
+    const merged = new Uint8Array(videoBuf.length + data.length); merged.set(videoBuf); merged.set(data, videoBuf.length); videoBuf = merged;
+    // SPS/PPS を探してデコーダを設定する
+    if (!videoConfigured) {
+      const units = videoAnnexBUnits(videoBuf);
+      const sps = units.find(u => (u[0] & 0x1F) === 7), pps = units.find(u => (u[0] & 0x1F) === 8);
+      if (sps && pps) {
+        try { videoDecoder.configure({ codec: "avc1.64001f", codedWidth: 1280, codedHeight: 720, description: videoAvcC(sps, pps) }); videoConfigured = true; log("動画デコーダを設定しました。"); } catch (err) { log("動画デコーダ設定に失敗: " + err.message); return; }
+      } else return;
+    }
+    const units = videoAnnexBUnits(videoBuf);
+    // 最後の不完全なユニットは次回に持ち越す
+    videoBuf = units.length ? units[units.length - 1] : new Uint8Array(0);
+    const complete = units.slice(0, -1);
+    if (!complete.length) return;
+    const isKey = complete.some(u => (u[0] & 0x1F) === 5);
+    const chunkData = new Uint8Array(complete.reduce((a, u) => a + u.length + 4, 0));
+    let o = 0; for (const u of complete) { chunkData[o++] = 0; chunkData[o++] = 0; chunkData[o++] = 0; chunkData[o++] = 1; chunkData.set(u, o); o += u.length; }
+    try { videoDecoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: performance.now() * 1000, data: chunkData })); } catch (err) { /* デコード失敗は無視して次へ */ }
+  };
+  videoWs.onclose = () => { log("動画モードが切れました。"); };
+  videoWs.onerror = () => log("動画モードエラー。");
+};
 $("screenFps").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
 $("screenAuto").onchange = () => { if ($("screenAuto").checked) startScreenStream(); else stopScreenStream(); };
 $("screenLight").onchange = () => { stopScreenStream(); setTimeout(startScreenStream, 100); };
