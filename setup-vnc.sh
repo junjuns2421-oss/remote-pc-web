@@ -61,6 +61,24 @@ if ! pgrep -f "websockify.*6080" >/dev/null; then
 else
   echo "websockify は既に動いています"
 fi
+# Chrome をキオスク (全画面) で自動起動する。
+# 従来は VNC だけが自動起動で Chrome は手動だったため、PC起動直後は
+# XFCE のパネルやデスクトップが見えていた。キオスクなら最初から
+# 画面全体がブラウザになり、サーバー再起動後に「ブラウザ起動」を
+# 押したときと同じ実質全画面になる。
+if ! pgrep -f "chrome-profile-vnc" >/dev/null; then
+  (sleep 3
+   # 念のため XFCE のトップパネルを自動隠しにする (キオスクがパネルを覆う保険。失敗しても無視)
+   DISPLAY=:2 XAUTHORITY="$HOME/.Xauthority" xfconf-query -c xfce4-panel -p /panels/panel-1/autohide -n -t bool -s true >/dev/null 2>&1 || true
+   DISPLAY=:2 XAUTHORITY="$HOME/.Xauthority" XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
+   env -u WAYLAND_DISPLAY /usr/bin/google-chrome-stable --no-sandbox --disable-gpu \
+     --ozone-platform=x11 --kiosk --no-first-run --no-default-browser-check \
+     --disable-session-crashed-bubble --window-position=0,0 \
+     --user-data-dir="$HOME/.chrome-profile-vnc" >/dev/null 2>&1 &) || true
+  echo "Chrome をキオスクで自動起動しました"
+else
+  echo "Chrome は既に動いています"
+fi
 echo "仮想デスクトップ: http://127.0.0.1:6080/vnc.html"
 EOS
 chmod +x ~/start-vnc.sh
