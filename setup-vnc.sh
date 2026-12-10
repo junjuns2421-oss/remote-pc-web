@@ -54,7 +54,10 @@ if ! pgrep -f "Xvnc :2" >/dev/null && ! pgrep -f "Xtigervnc :2" >/dev/null; then
   pkill -f xfconfd || true
   sleep 1
   rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
-  vncserver :2 -geometry 1920x1080 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
+  # 本物のデスクトップ (GNOME/Wayland) の環境変数が残っていると、
+  # 通知デーモン等が Wayland だと思い込んで失敗するため、消してから起動する。
+  env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
+    vncserver :2 -geometry 1920x1080 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
   sleep 1
   # vncconfig のクリップボード設定ダイアログがデスクトップ左上に出るので消す
   pkill -f vncconfig || true
