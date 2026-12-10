@@ -296,13 +296,14 @@ let rttMs = 0, rttLast = 0;
 setInterval(() => {
   if (ws && ws.readyState === WebSocket.OPEN) { rttLast = performance.now(); ws.send(JSON.stringify({ type: "ping" })); }
 }, 2000);
-let imgLoading = false, screenDropped = 0;
+let imgLoading = false, screenDropped = 0, pendingBlob = null;
 function onScreenshotBlob(blob) {
   // メーターは「届いた数」ではなく「実際に描画された数」だけ数える。
   // 従来は届くたびに数えていたため、同じ絵の重複やデコード待ちの分まで
   // fpsに加算され、メーターだけ高く見えて見た目が低いというズレが出ていた。
-  // 前のフレームがまだデコード中なら新しいのは捨てる。溜めても見た目は上がらない。
-  if (imgLoading) { screenDropped++; return; }
+  // 前のフレームがまだデコード中なら捨てずに最新1枚だけ待たせる。
+  // 全部捨てるとデコードが遅い環境でfpsが1まで落ちる原因になる。
+  if (imgLoading) { pendingBlob = blob; screenDropped++; return; }
   imgLoading = true;
   const now = performance.now();
   if (screenLastFrameTs) screenLagMs = now - screenLastFrameTs;
@@ -316,8 +317,9 @@ function onScreenshotBlob(blob) {
     screenFrames++; // 描画できたときだけ数える
     imgLoading = false;
     if (prevUrl) URL.revokeObjectURL(prevUrl);
+    if (pendingBlob) { const p = pendingBlob; pendingBlob = null; onScreenshotBlob(p); }
   };
-  img.onerror = () => { imgLoading = false; if (prevUrl) URL.revokeObjectURL(prevUrl); };
+  img.onerror = () => { imgLoading = false; if (prevUrl) URL.revokeObjectURL(prevUrl); if (pendingBlob) { const p = pendingBlob; pendingBlob = null; onScreenshotBlob(p); } };
   img.src = url;
   $("screenHint").textContent = "画面を表示中（自動更新）";
 }

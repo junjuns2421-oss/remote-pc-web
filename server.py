@@ -346,6 +346,11 @@ _screen_clients = 0
 
 _mss = None
 _mss_failed = False
+# 最後に受け取ったマウス位置 (1280x720座標)。Xのカーソルはフレームバッファに
+# 入らないため、mss/importのキャプチャには写らない。マウスだけ動かしても
+# 絵が変わらず、重複判定で捨てられてfpsが1のままになる原因だった。
+# そのためキャプチャ時にここへカーソルを描き込む。動かせば絵が変わる。
+_mouse_pos = [640, 360]
 
 def _capture_mss() -> tuple[bytes | None, str, float]:
     """mss + Pillow で画面を取る。import のプロセス起動がなく、XShm で速い。
@@ -374,6 +379,19 @@ def _capture_mss() -> tuple[bytes | None, str, float]:
                 _tw, _th = (640, 360) if _light else ((960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT))
                 if img.size != (_tw, _th):
                     img = img.resize((_tw, _th))
+                # リモートカーソルを描き込む (Xカーソルはキャプチャに写らないため)
+                try:
+                    from PIL import ImageDraw as _Draw
+                    _d = _Draw.Draw(img)
+                    _cx = _mouse_pos[0] * _tw / SCREEN_WIDTH
+                    _cy = _mouse_pos[1] * _th / SCREEN_HEIGHT
+                    _s = max(6, _tw // 90)  # カーソルサイズ (軽量時も見える大きさ)
+                    _pts = [(_cx, _cy), (_cx, _cy + _s * 1.6), (_cx + _s * 0.45, _cy + _s * 1.15),
+                            (_cx + _s * 0.7, _cy + _s * 1.7), (_cx + _s * 0.9, _cy + _s * 1.55),
+                            (_cx + _s * 0.65, _cy + _s), (_cx + _s * 1.1, _cy + _s)]
+                    _d.polygon(_pts, fill=(255, 255, 255), outline=(0, 0, 0))
+                except Exception:
+                    pass
                 import io as _io
                 buf = _io.BytesIO()
                 img.save(buf, "JPEG", quality=30 if _screen_cache.get("light", False) else 40)
@@ -802,11 +820,11 @@ async def ws_endpoint(ws: WebSocket):
     async def screenshot_stream():
         # サーバープッシュ: キャッシュの最新フレームを送り続ける。
         # 要求→応答の往復 (RTT 250ms) を待たないので、fps は RTT に縛られない。
-        # 修正 (2026-12-10): 同じ絵の重複送信をやめた。
-        # 画面が静止しているとキャプチャは毎回同じ JPEG になるのに、
-        # 送り続けると回線キューが詰まって古いフレームが遅れて届き、
-        # メーターだけ高く見えて実際の動きはカクつくため。
-        # ハッシュが前回と同じなら送らずに捨てる。新しい絵だけ送る。
+        # 修正 (2026-12-10 21時): 前回の「同じ絵は送らない」は強すぎた。
+        # マウスだけ動かしてもXカーソルはキャプチャに写らず絵が変わらないため、
+        # ほぼ全フレームが重複と判定されて送られず、常に1fpsになっていた。
+        # 今は重複でも0.2秒以上たっていれば送る (静止時でも5fpsの心拍)。
+        # 変わった絵は即送る。カーソル描き込みと合わせればマウス移動でもfpsが上がる。
         # 念のため: キャッシュが1秒以上更新されなければ (ワーカーの
         # クライアント数カウントがずれて止まっていた場合など) 直接1枚取る。
         last_ts = 0.0
@@ -820,7 +838,7 @@ async def ws_endpoint(ws: WebSocket):
                 if data and ts > last_ts:
                     last_ts = ts
                     h = hashlib.md5(data).digest()
-                    if h == last_hash:
+                    if h == last_hash and time.time() - last_send < 0.2:
                         with _screen_lock:
                             _screen_cache["dup_skipped"] = _screen_cache.get("dup_skipped", 0) + 1
                         await asyncio.sleep(stream_interval)
@@ -838,11 +856,7 @@ async def ws_endpoint(ws: WebSocket):
                 elif time.time() - last_send > 1.0:
                     data2, _err, _ms = await asyncio.to_thread(_capture_once)
                     if data2:
-                        h2 = hashlib.md5(data2).digest()
-                        if h2 == last_hash:
-                            await asyncio.sleep(stream_interval)
-                            continue
-                        last_hash = h2
+                        last_hash = hashlib.md5(data2).digest()
                         last_send = time.time()
                         _t0 = time.monotonic()
                         try:
@@ -910,6 +924,7 @@ async def ws_endpoint(ws: WebSocket):
             if msg.get("type") == "mouse":
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    _mouse_pos[0], _mouse_pos[1] = x, y
                     btn = int(msg.get("button", 1))
                     e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y), "click", str(btn))
                     if e:
@@ -923,6 +938,7 @@ async def ws_endpoint(ws: WebSocket):
                     continue
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    _mouse_pos[0], _mouse_pos[1] = x, y
                     e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y))
                     # 移動のタイムアウトはログにだけ残し、画面のログ欄を汚さない
                     if e:
@@ -935,6 +951,7 @@ async def ws_endpoint(ws: WebSocket):
             if msg.get("type") in ("mousedown", "mouseup"):
                 try:
                     x, y = int(msg.get("x", 0)), int(msg.get("y", 0))
+                    _mouse_pos[0], _mouse_pos[1] = x, y
                     btn = int(msg.get("button", 1))
                     act = "mousedown" if msg.get("type") == "mousedown" else "mouseup"
                     e = await asyncio.to_thread(_xdotool, "mousemove", str(x), str(y), act, str(btn))
