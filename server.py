@@ -343,10 +343,54 @@ _screen_thread_started = False
 _screen_clients = 0
 
 
+_mss = None
+_mss_failed = False
+
+def _capture_mss() -> tuple[bytes | None, str, float]:
+    """mss + Pillow で画面を取る。import のプロセス起動がなく、XShm で速い。
+    失敗したら二度と試さない (フォールバックへ)。"""
+    global _mss, _mss_failed
+    if _mss_failed:
+        return None, "mss不可", 0
+    started = time.monotonic()
+    try:
+        if _mss is None:
+            import mss as _mss_mod
+            from PIL import Image as _Image
+            _mss = (_mss_mod, _Image)
+        mss_mod, Image = _mss
+        # mss はプロセスの DISPLAY を見るので :2 にする
+        old_display = os.environ.get("DISPLAY")
+        os.environ["DISPLAY"] = SCREEN_DISPLAY
+        try:
+            with mss_mod.mss() as sct:
+                mon = sct.monitors[1]  # :2 の画面全体
+                shot = sct.grab(mon)
+                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+                if img.size != (SCREEN_WIDTH, SCREEN_HEIGHT):
+                    img = img.resize((SCREEN_WIDTH, SCREEN_HEIGHT))
+                import io as _io
+                buf = _io.BytesIO()
+                img.save(buf, "JPEG", quality=55)
+                return buf.getvalue(), "", (time.monotonic() - started) * 1000
+        finally:
+            if old_display is None:
+                os.environ.pop("DISPLAY", None)
+            else:
+                os.environ["DISPLAY"] = old_display
+    except Exception as e:
+        _mss_failed = True
+        return None, f"mss失敗: {e}", (time.monotonic() - started) * 1000
+
+
 def _capture_once() -> tuple[bytes | None, str, float]:
     """1枚だけ画面を JPEG バイトで取る。(data, error, capture_ms)"""
     if platform.system() == "Windows":
         return None, "画面キャプチャは Ubuntu 用です", 0
+    # mss が使えればそれが最速。ダメなら従来の import / ffmpeg へ。
+    data, err, ms = _capture_mss()
+    if data:
+        return data, "", ms
     started = time.monotonic()
     # ImageMagick の import (軽い・速い)
     try:
