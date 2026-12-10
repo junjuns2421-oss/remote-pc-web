@@ -10,6 +10,11 @@
   body { margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1180px; margin: 0 auto; padding: 16px 16px 40px; }
   #screenImg:fullscreen { width: 100vw; height: 100vh; object-fit: contain; background: #000; border: 0; border-radius: 0; margin: 0; }
+  /* 全画面は img 単体ではなくラッパーごとにする。img だけ全画面にすると、
+     兄弟要素のローカルカーソル (#localCursor) が全画面の外に残って消え、
+     img は cursor:none なのでマウスが一切見えなくなるバグがあった。 */
+  #screenWrap:fullscreen { width: 100vw; height: 100vh; background: #000; margin: 0; }
+  #screenWrap:fullscreen #screenImg { width: 100%; height: 100%; object-fit: contain; border: 0; border-radius: 0; margin: 0; }
   h1 { font-size: 20px; margin: 4px 0 2px; }
   p.sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
@@ -111,7 +116,7 @@
         <option value="0">最速</option>
       </select>
     </div>
-    <div style="position:relative;margin-top:10px">
+    <div id="screenWrap" style="position:relative;margin-top:10px">
     <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:none;display:block;touch-action:none">
     <div id="localCursor" style="position:absolute;left:0;top:0;width:14px;height:14px;margin:-2px 0 0 -2px;pointer-events:none;z-index:2;display:none">
       <svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 1 L1 11 L4 8.5 L6 13 L8 12 L6 7.5 L10 7.5 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>
@@ -341,8 +346,10 @@ function setupScreen() {
   });
   img.addEventListener("pointermove", e => {
     // ローカルカーソルはリモートを待たず即動かす (体感ラグの大半は画面更新待ち)
+    // 位置は offsetParent である #screenWrap の矩形で測る。全画面時は img に
+    // 黒帯 (object-fit: contain) が出ても、カーソル自体はラッパー基準で合う。
     const cur = $("localCursor");
-    if (cur) { const r2 = img.getBoundingClientRect(); cur.style.display = "block"; cur.style.left = (e.clientX - r2.left) + "px"; cur.style.top = (e.clientY - r2.top) + "px"; }
+    if (cur) { const r2 = $("screenWrap").getBoundingClientRect(); cur.style.display = "block"; cur.style.left = (e.clientX - r2.left) + "px"; cur.style.top = (e.clientY - r2.top) + "px"; }
     const now = performance.now();
     if (now - lastMove < 40) return; // 40msに1回に絞る (xdotool起動が重いため)
     const { x, y } = pos(e);
@@ -382,10 +389,11 @@ function setupScreen() {
   };
   $("screenRefreshBtn").onclick = () => requestScreenshot();
   $("screenFullBtn").onclick = () => {
-    const img = $("screenImg");
+    // img ではなくラッパーごと全画面にする。img だけだとローカルカーソルが外れて消える。
+    const wrap = $("screenWrap");
     if (document.fullscreenElement) document.exitFullscreen();
-    else if (img.requestFullscreen) img.requestFullscreen();
-    else if (img.webkitRequestFullscreen) img.webkitRequestFullscreen();
+    else if (wrap.requestFullscreen) wrap.requestFullscreen();
+    else if (wrap.webkitRequestFullscreen) wrap.webkitRequestFullscreen();
   };
 }
 setupScreen();
