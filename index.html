@@ -332,13 +332,13 @@ function setupScreen() {
     // 要素全体ではなく画像そのものの表示範囲で測る。
     // 従来は rect 全体で割っていたため、黒帯の分だけ
     // クリック位置と実際の実行位置がズレていた。
-    const iw = img.naturalWidth || 1280, ih = img.naturalHeight || 720;
+    const iw = img.naturalWidth || 1920, ih = img.naturalHeight || 1080;
     const scale = Math.min(r.width / iw, r.height / ih) || 1;
     const w = iw * scale, h = ih * scale;
     const left = r.left + (r.width - w) / 2, top = r.top + (r.height - h) / 2;
     return {
-      x: Math.max(0, Math.min(1280, Math.round((e.clientX - left) * 1280 / w))),
-      y: Math.max(0, Math.min(720, Math.round((e.clientY - top) * 720 / h))),
+      x: Math.max(0, Math.min(1920, Math.round((e.clientX - left) * 1920 / w))),
+      y: Math.max(0, Math.min(1080, Math.round((e.clientY - top) * 1080 / h))),
     };
   };
   const send = o => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };

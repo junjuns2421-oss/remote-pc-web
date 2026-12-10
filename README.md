@@ -323,7 +323,7 @@ bash setup-vnc.sh
   Ubuntu 24.04 の snap 版 Chromium は VNC の X サーバーにアクセスできないため、
   Google Chrome の .deb を使う。
 - VNCパスワード (6〜8文字) を聞かれたら設定する。noVNC で接続するときに入力する。
-- スクリプトが VNC :2 (1280x720) と websockify (6080) を起動する。
+- スクリプトが VNC :2 (1920x1080) と websockify (6080) を起動する。
 
 次に Funnel の 8443番を公開する (メインの 8000番とは別ポート)。
 

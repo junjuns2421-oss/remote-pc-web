@@ -23,11 +23,11 @@ else
   echo "Chrome は既に入っています"
 fi
 
-echo "== 3. VNC の設定 (1280x720 / localhostのみ) =="
+echo "== 3. VNC の設定 (1920x1080 / localhostのみ) =="
 mkdir -p ~/.vnc
 cat > ~/.vnc/config <<'EOF'
 session=xfce
-geometry=1280x720
+geometry=1920x1080
 depth=24
 localhost
 alwaysshared
@@ -48,7 +48,7 @@ cat > ~/start-vnc.sh <<'EOS'
 # vncserver が「already running」で失敗しても、websockify まで進むこと (set -e を使わない)。
 if ! pgrep -f "Xvnc :2" >/dev/null && ! pgrep -f "Xtigervnc :2" >/dev/null; then
   rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
-  vncserver :2 -geometry 1280x720 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
+  vncserver :2 -geometry 1920x1080 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
   sleep 1
   # vncconfig のクリップボード設定ダイアログがデスクトップ左上に出るので消す
   pkill -f vncconfig || true

@@ -50,11 +50,11 @@ TUNNEL_NAME = os.getenv("TUNNEL_NAME", "").strip()
 # TUNNEL_MODE: ""=自動 (TOKEN/NAMEがあれば named、なければ quick)
 # "funnel"=Tailscale Funnel (別途 `tailscale funnel --bg 8000` で公開し、cloudflaredは立てない。完全無料・固定URL用)
 TUNNEL_MODE = os.getenv("TUNNEL_MODE", "").strip().lower()
-# 埋め込み仮想ブラウザの画面 (TigerVNC :2、1280x720)
+# 埋め込み仮想ブラウザの画面 (TigerVNC :2、1920x1080)
 # :1 はメインPCの実際のデスクトップが使っていることがあるため、VNCは :2 を使う。
 SCREEN_DISPLAY = os.getenv("SCREEN_DISPLAY", ":2")
-SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", "1280"))
-SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", "720"))
+SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", "1920"))
+SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", "1080"))
 
 # api.trycloudflare.com (APIエンドポイント) を誤って拾わないよう除外する。
 # 発行されるURLは https://<ランダム>.trycloudflare.com の形。
@@ -322,7 +322,7 @@ def do_chrome_start() -> str:
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
-             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
+             "--ozone-platform=x11", "--window-size=1920,1080", "--window-position=0,0",
              f"--user-data-dir={home}/.chrome-profile-vnc"],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -360,11 +360,11 @@ _screen_clients = 0
 
 _mss = None
 _mss_failed = False
-# 最後に受け取ったマウス位置 (1280x720座標)。Xのカーソルはフレームバッファに
+# 最後に受け取ったマウス位置 (1920x1080座標)。Xのカーソルはフレームバッファに
 # 入らないため、mss/importのキャプチャには写らない。マウスだけ動かしても
 # 絵が変わらず、重複判定で捨てられてfpsが1のままになる原因だった。
 # そのためキャプチャ時にここへカーソルを描き込む。動かせば絵が変わる。
-_mouse_pos = [640, 360]
+_mouse_pos = [960, 540]
 
 def _capture_mss() -> tuple[bytes | None, str, float]:
     """mss + Pillow で画面を取る。import のプロセス起動がなく、XShm で速い。
@@ -387,7 +387,7 @@ def _capture_mss() -> tuple[bytes | None, str, float]:
                 mon = sct.monitors[1]  # :2 の画面全体
                 shot = sct.grab(mon)
                 img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                # 高fps要求時は解像度を下げて取得を速くする (1280x720のJPEGは30msかかるため60fpsは無理)
+                # 高fps要求時は解像度を下げて取得を速くする (1920x1080のJPEGは1280x720より重いため60fpsは無理)
                 _hi = _screen_cache.get("hi_fps", False)
                 _light = _screen_cache.get("light", False)
                 _tw, _th = (640, 360) if _light else ((960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT))
@@ -562,7 +562,7 @@ def do_browser_open_url(url: str) -> str:
     try:
         subprocess.Popen(
             ["/usr/bin/google-chrome-stable", "--no-sandbox", "--disable-gpu",
-             "--ozone-platform=x11", "--window-size=1280,720", "--window-position=0,0",
+             "--ozone-platform=x11", "--window-size=1920,1080", "--window-position=0,0",
              f"--user-data-dir={home}/.chrome-profile-vnc", url],
             env=_screen_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -1009,7 +1009,7 @@ async def ws_endpoint(ws: WebSocket):
                 try:
                     dy = int(msg.get("dy", 0))
                     steps = max(1, min(8, int(msg.get("steps", 1))))
-                    x, y = int(msg.get("x", 640)), int(msg.get("y", 360))
+                    x, y = int(msg.get("x", 960)), int(msg.get("y", 540))
                     btn = "4" if dy < 0 else "5"
                     if not _input_lock.acquire(blocking=False):
                         continue
