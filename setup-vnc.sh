@@ -47,6 +47,12 @@ cat > ~/start-vnc.sh <<'EOS'
 # VNC :2 + websockify 6080 を起動する。既に動いていればそのまま。
 # vncserver が「already running」で失敗しても、websockify まで進むこと (set -e を使わない)。
 if ! pgrep -f "Xvnc :2" >/dev/null && ! pgrep -f "Xtigervnc :2" >/dev/null; then
+  # 前回の :2 セッションの残骸を消す。vncserver -kill は X だけ止めて
+  # xfce4-session 等が残ることがあり、残っていると新しい startxfce4 が
+  # 3秒以内に落ちて VNC が起動しない (2026-12-10 の実績)。
+  pkill -f xfce4-session || true
+  pkill -f xfconfd || true
+  sleep 1
   rm -f /tmp/.X2-lock /tmp/.X11-unix/X2
   vncserver :2 -geometry 1920x1080 -depth 24 -localhost || echo "VNC :2 は既に動いています (ロックが残っている場合は vncserver -kill :2 で消してください)"
   sleep 1
