@@ -328,9 +328,17 @@ function setupScreen() {
   const img = $("screenImg");
   const pos = e => {
     const r = img.getBoundingClientRect();
+    // object-fit: contain で黒帯が出る場合 (全画面・UWQHD等) は、
+    // 要素全体ではなく画像そのものの表示範囲で測る。
+    // 従来は rect 全体で割っていたため、黒帯の分だけ
+    // クリック位置と実際の実行位置がズレていた。
+    const iw = img.naturalWidth || 1280, ih = img.naturalHeight || 720;
+    const scale = Math.min(r.width / iw, r.height / ih) || 1;
+    const w = iw * scale, h = ih * scale;
+    const left = r.left + (r.width - w) / 2, top = r.top + (r.height - h) / 2;
     return {
-      x: Math.round((e.clientX - r.left) * 1280 / r.width),
-      y: Math.round((e.clientY - r.top) * 720 / r.height),
+      x: Math.max(0, Math.min(1280, Math.round((e.clientX - left) * 1280 / w))),
+      y: Math.max(0, Math.min(720, Math.round((e.clientY - top) * 720 / h))),
     };
   };
   const send = o => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
