@@ -107,7 +107,12 @@
         <option value="0">最速</option>
       </select>
     </div>
-    <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;margin-top:10px;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:crosshair;display:block;touch-action:none">
+    <div style="position:relative;margin-top:10px">
+    <img id="screenImg" tabindex="0" alt="仮想ブラウザの画面" style="width:100%;background:#000;border:1px solid var(--line);border-radius:10px;min-height:180px;cursor:none;display:block;touch-action:none">
+    <div id="localCursor" style="position:absolute;left:0;top:0;width:14px;height:14px;margin:-2px 0 0 -2px;pointer-events:none;z-index:2;display:none">
+      <svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 1 L1 11 L4 8.5 L6 13 L8 12 L6 7.5 L10 7.5 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>
+    </div>
+    </div>
     <div class="hint" id="screenHint">未接続です。接続して「ブラウザ起動」を押してください。</div>
     <div class="hint">fps: <span id="screenFpsVal">—</span>　遅延: <span id="screenLagVal">—</span></div>
   </section>
@@ -277,6 +282,10 @@ function scheduleScreenshot() {
 }
 setInterval(() => { screenFpsShown = screenFrames; screenFrames = 0; const el = $("screenFpsVal"); if (el) el.textContent = screenFpsShown + " fps"; }, 1000);
 document.addEventListener("visibilitychange", () => { if (document.hidden) stopScreenStream(); else scheduleScreenshot(); });
+let rttMs = 0, rttLast = 0;
+setInterval(() => {
+  if (ws && ws.readyState === WebSocket.OPEN) { rttLast = performance.now(); ws.send(JSON.stringify({ type: "ping" })); }
+}, 2000);
 function onScreenshotBlob(blob) {
   const now = performance.now();
   screenFrames++;
@@ -314,6 +323,9 @@ function setupScreen() {
     try { img.setPointerCapture(e.pointerId); } catch {}
   });
   img.addEventListener("pointermove", e => {
+    // ローカルカーソルはリモートを待たず即動かす (体感ラグの大半は画面更新待ち)
+    const cur = $("localCursor");
+    if (cur) { const r2 = img.getBoundingClientRect(); cur.style.display = "block"; cur.style.left = (e.clientX - r2.left) + "px"; cur.style.top = (e.clientY - r2.top) + "px"; }
     const now = performance.now();
     if (now - lastMove < 40) return; // 40msに1回に絞る (xdotool起動が重いため)
     const { x, y } = pos(e);
@@ -396,6 +408,7 @@ function connectWs(base) {
     if (e.data instanceof ArrayBuffer) { onScreenshotBlob(new Blob([e.data], { type: "image/jpeg" })); return; }
     let msg; try { msg = JSON.parse(e.data); } catch { log(e.data); return; }
     if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
+    if (msg.type === "pong") { rttMs = Math.round(performance.now() - rttLast); const el = $("screenLagVal"); if (el) el.textContent = Math.round(screenLagMs) + " ms (RTT " + rttMs + " ms)"; return; }
     if (msg.type === "screenshot") { $("screenImg").src = "data:image/jpeg;base64," + msg.data; $("screenHint").textContent = "画面を表示中（自動更新）"; scheduleScreenshot(); return; }
     if (msg.type === "screenshot_error") { $("screenHint").textContent = msg.message; log("画面エラー: " + msg.message); return; }
     if (msg.type === "result") log(`[${msg.cmd}] ${msg.ok ? "OK" : "NG"}\n${msg.message}`);
