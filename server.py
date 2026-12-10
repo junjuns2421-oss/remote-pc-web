@@ -371,7 +371,7 @@ def _capture_mss() -> tuple[bytes | None, str, float]:
                     img = img.resize((SCREEN_WIDTH, SCREEN_HEIGHT))
                 import io as _io
                 buf = _io.BytesIO()
-                img.save(buf, "JPEG", quality=55)
+                img.save(buf, "JPEG", quality=40)
                 return buf.getvalue(), "", (time.monotonic() - started) * 1000
         finally:
             if old_display is None:
@@ -658,7 +658,8 @@ def do_screen_diag() -> str:
     with _screen_lock:
         data, ts, err, ms = _screen_cache["data"], _screen_cache["ts"], _screen_cache["error"], _screen_cache["capture_ms"]
     age = _time.time() - ts if ts else -1
-    lines = [f"clients={_screen_clients} cache_age={age:.2f}s last_capture_ms={ms:.0f} error={err or '-'}"]
+    send_ms = _screen_cache.get("send_ms", 0)
+    lines = [f"clients={_screen_clients} cache_age={age:.2f}s last_capture_ms={ms:.0f} last_send_ms={send_ms:.0f} error={err or '-'}"]
     # 3回だけ実測して、取得そのものが遅いか測る
     for i in range(3):
         d, e, m = _capture_once()
@@ -806,18 +807,24 @@ async def ws_endpoint(ws: WebSocket):
                 if data and ts > last_ts:
                     last_ts = ts
                     last_send = time.time()
+                    _t0 = time.monotonic()
                     try:
                         await ws.send_bytes(data)
                     except Exception:
                         break
+                    with _screen_lock:
+                        _screen_cache["send_ms"] = (time.monotonic() - _t0) * 1000
                 elif time.time() - last_send > 1.0:
                     data2, _err, _ms = await asyncio.to_thread(_capture_once)
                     if data2:
                         last_send = time.time()
+                        _t0 = time.monotonic()
                         try:
                             await ws.send_bytes(data2)
                         except Exception:
                             break
+                        with _screen_lock:
+                            _screen_cache["send_ms"] = (time.monotonic() - _t0) * 1000
                 await asyncio.sleep(stream_interval)
         except asyncio.CancelledError:
             pass
