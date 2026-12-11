@@ -360,6 +360,9 @@ _screen_clients = 0
 
 _mss = None
 _mss_failed = False
+_mss_ctx = None  # (sct, monitor) を使い回す。毎回 mss() を作ると1枚ごとに X へ接続し直す。
+_mss_lock = threading.Lock()  # mss の接続はスレッドセーフではないので直列化する
+
 # 最後に受け取ったマウス位置 (1920x1080座標)。Xのカーソルはフレームバッファに
 # 入らないため、mss/importのキャプチャには写らない。マウスだけ動かしても
 # 絵が変わらず、重複判定で捨てられてfpsが1のままになる原因だった。
@@ -367,57 +370,67 @@ _mss_failed = False
 _mouse_pos = [960, 540]
 
 def _capture_mss() -> tuple[bytes | None, str, float]:
-    """mss + Pillow で画面を取る。import のプロセス起動がなく、XShm で速い。
+    """mss + Pillow で画面を取る。X への接続 (mss インスタンス) を使い回す。
+    毎回作り直すと1枚ごとに接続し直しになり、FHDではそれだけで重くなる。
     失敗したら二度と試さない (フォールバックへ)。"""
-    global _mss, _mss_failed
+    global _mss, _mss_failed, _mss_ctx
     if _mss_failed:
         return None, "mss不可", 0
     started = time.monotonic()
-    try:
-        if _mss is None:
-            import mss as _mss_mod
-            from PIL import Image as _Image
-            _mss = (_mss_mod, _Image)
-        mss_mod, Image = _mss
-        # mss はプロセスの DISPLAY を見るので :2 にする
-        old_display = os.environ.get("DISPLAY")
-        os.environ["DISPLAY"] = SCREEN_DISPLAY
+    with _mss_lock:
         try:
-            with mss_mod.mss() as sct:
-                mon = sct.monitors[1]  # :2 の画面全体
-                shot = sct.grab(mon)
-                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                # 高fps要求時は解像度を下げて取得を速くする (1920x1080のJPEGは1280x720より重いため60fpsは無理)
-                _hi = _screen_cache.get("hi_fps", False)
-                _light = _screen_cache.get("light", False)
-                _tw, _th = (640, 360) if _light else ((960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT))
-                if img.size != (_tw, _th):
-                    img = img.resize((_tw, _th))
-                # リモートカーソルを描き込む (Xカーソルはキャプチャに写らないため)
+            if _mss is None:
+                import mss as _mss_mod
+                from PIL import Image as _Image
+                _mss = (_mss_mod, _Image)
+            mss_mod, Image = _mss
+            if _mss_ctx is None:
+                # mss はプロセスの DISPLAY を見るので :2 にする
+                old_display = os.environ.get("DISPLAY")
+                os.environ["DISPLAY"] = SCREEN_DISPLAY
                 try:
-                    from PIL import ImageDraw as _Draw
-                    _d = _Draw.Draw(img)
-                    _cx = _mouse_pos[0] * _tw / SCREEN_WIDTH
-                    _cy = _mouse_pos[1] * _th / SCREEN_HEIGHT
-                    _s = max(6, _tw // 90)  # カーソルサイズ (軽量時も見える大きさ)
-                    _pts = [(_cx, _cy), (_cx, _cy + _s * 1.6), (_cx + _s * 0.45, _cy + _s * 1.15),
-                            (_cx + _s * 0.7, _cy + _s * 1.7), (_cx + _s * 0.9, _cy + _s * 1.55),
-                            (_cx + _s * 0.65, _cy + _s), (_cx + _s * 1.1, _cy + _s)]
-                    _d.polygon(_pts, fill=(255, 255, 255), outline=(0, 0, 0))
-                except Exception:
-                    pass
-                import io as _io
-                buf = _io.BytesIO()
-                img.save(buf, "JPEG", quality=30 if _screen_cache.get("light", False) else 40)
-                return buf.getvalue(), "", (time.monotonic() - started) * 1000
-        finally:
-            if old_display is None:
-                os.environ.pop("DISPLAY", None)
-            else:
-                os.environ["DISPLAY"] = old_display
-    except Exception as e:
-        _mss_failed = True
-        return None, f"mss失敗: {e}", (time.monotonic() - started) * 1000
+                    sct = mss_mod.mss()
+                    _mss_ctx = (sct, sct.monitors[1])
+                finally:
+                    if old_display is None:
+                        os.environ.pop("DISPLAY", None)
+                    else:
+                        os.environ["DISPLAY"] = old_display
+            sct, mon = _mss_ctx
+            shot = sct.grab(mon)
+            img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            # 高fps要求時は解像度を下げて取得を速くする (1920x1080のJPEGは1280x720より重いため60fpsは無理)
+            _hi = _screen_cache.get("hi_fps", False)
+            _light = _screen_cache.get("light", False)
+            _tw, _th = (640, 360) if _light else ((960, 540) if _hi else (SCREEN_WIDTH, SCREEN_HEIGHT))
+            if img.size != (_tw, _th):
+                img = img.resize((_tw, _th))
+            # リモートカーソルを描き込む (Xカーソルはキャプチャに写らないため)
+            try:
+                from PIL import ImageDraw as _Draw
+                _d = _Draw.Draw(img)
+                _cx = _mouse_pos[0] * _tw / SCREEN_WIDTH
+                _cy = _mouse_pos[1] * _th / SCREEN_HEIGHT
+                _s = max(6, _tw // 90)  # カーソルサイズ (軽量時も見える大きさ)
+                _pts = [(_cx, _cy), (_cx, _cy + _s * 1.6), (_cx + _s * 0.45, _cy + _s * 1.15),
+                        (_cx + _s * 0.7, _cy + _s * 1.7), (_cx + _s * 0.9, _cy + _s * 1.55),
+                        (_cx + _s * 0.65, _cy + _s), (_cx + _s * 1.1, _cy + _s)]
+                _d.polygon(_pts, fill=(255, 255, 255), outline=(0, 0, 0))
+            except Exception:
+                pass
+            import io as _io
+            buf = _io.BytesIO()
+            img.save(buf, "JPEG", quality=30 if _screen_cache.get("light", False) else 40, subsampling=2)
+            return buf.getvalue(), "", (time.monotonic() - started) * 1000
+        except Exception as e:
+            try:
+                if _mss_ctx is not None:
+                    _mss_ctx[0].close()
+            except Exception:
+                pass
+            _mss_ctx = None
+            _mss_failed = True
+            return None, f"mss失敗: {e}", (time.monotonic() - started) * 1000
 
 
 def _capture_once() -> tuple[bytes | None, str, float]:
