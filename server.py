@@ -703,6 +703,18 @@ def do_screen_diag() -> str:
     for i in range(3):
         d, e, m = _capture_once()
         lines.append(f"capture#{i+1}: {'ok' if d else 'NG'} {m:.0f}ms {len(d) if d else 0}B {e[:80] if e else ''}")
+    # FHDで import (ImageMagick) が mss より速いか測る。速い方を今後の取得方法に使う。
+    for i in range(2):
+        _t0 = _time.monotonic()
+        try:
+            out = subprocess.run(
+                ["import", "-window", "root", "-display", SCREEN_DISPLAY,
+                 "-quality", "40", "jpg:-"],
+                capture_output=True, timeout=8,
+            )
+            lines.append(f"import#{i+1}: {'ok' if out.returncode == 0 and out.stdout else 'NG'} {(_time.monotonic() - _t0) * 1000:.0f}ms {len(out.stdout)}B")
+        except Exception as e:
+            lines.append(f"import#{i+1}: NG {str(e)[:80]}")
     return "\n".join(lines)
 
 
