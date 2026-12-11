@@ -11,7 +11,6 @@ Ubuntu / Windows 11 両対応 (platform.system() で判別)
 """
 import asyncio
 import base64
-import hashlib
 from contextlib import asynccontextmanager
 import json
 import os
@@ -860,16 +859,12 @@ async def ws_endpoint(ws: WebSocket):
     async def screenshot_stream():
         # サーバープッシュ: キャッシュの最新フレームを送り続ける。
         # 要求→応答の往復 (RTT 250ms) を待たないので、fps は RTT に縛られない。
-        # 修正 (2026-12-10 21時): 前回の「同じ絵は送らない」は強すぎた。
-        # マウスだけ動かしてもXカーソルはキャプチャに写らず絵が変わらないため、
-        # ほぼ全フレームが重複と判定されて送られず、常に1fpsになっていた。
-        # 今は重複でも0.2秒以上たっていれば送る (静止時でも5fpsの心拍)。
-        # 変わった絵は即送る。カーソル描き込みと合わせればマウス移動でもfpsが上がる。
+        # 2026-12-11: ユーザーの要望で、静止画でも重複スキップをやめて常にフルパワーで送る。
+        # (以前は同じ絵なら0.2秒に1回だけ送る心拍で、静止時は5fpsになっていた。)
         # 念のため: キャッシュが1秒以上更新されなければ (ワーカーの
         # クライアント数カウントがずれて止まっていた場合など) 直接1枚取る。
         last_ts = 0.0
         last_send = time.time()
-        last_hash = None
         try:
             while True:
                 ensure_screen_worker()
@@ -877,13 +872,6 @@ async def ws_endpoint(ws: WebSocket):
                     data, ts = _screen_cache["data"], _screen_cache["ts"]
                 if data and ts > last_ts:
                     last_ts = ts
-                    h = hashlib.md5(data).digest()
-                    if h == last_hash and time.time() - last_send < 0.2:
-                        with _screen_lock:
-                            _screen_cache["dup_skipped"] = _screen_cache.get("dup_skipped", 0) + 1
-                        await asyncio.sleep(stream_interval)
-                        continue
-                    last_hash = h
                     last_send = time.time()
                     _t0 = time.monotonic()
                     try:
@@ -896,7 +884,6 @@ async def ws_endpoint(ws: WebSocket):
                 elif time.time() - last_send > 1.0:
                     data2, _err, _ms = await asyncio.to_thread(_capture_once)
                     if data2:
-                        last_hash = hashlib.md5(data2).digest()
                         last_send = time.time()
                         _t0 = time.monotonic()
                         try:
